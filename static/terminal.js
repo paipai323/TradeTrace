@@ -766,9 +766,17 @@
     applyAnalysisScale();main.priceScale().applyOptions({autoScale:true});analysisRenderKey='';renderAnalysis();
     status(`${analysisLocated.label} at ${format(item.level)} highlighted. Price scale includes the level and visible candles; time zoom is unchanged.`);
   }
+  function toggleAnalysisLevel(item,inspect=false){
+    const label=item.label||C.rules[item.rule];
+    if(analysisLocated?.label===label&&analysisLocated.level===item.level){resetAnalysisView();renderAnalysis();status('Level highlight cleared. Normal price scaling restored.');return;}
+    if(inspect)inspectAnalysis(item);else locateAnalysis(item);
+  }
+  function collapseAnalysisDetails(){el('analysis-details-body').hidden=true;el('analysis-details-toggle').setAttribute('aria-expanded','false');el('analysis-details-icon').textContent='▸';}
+  el('analysis-details-toggle').onclick=()=>{const open=el('analysis-details-body').hidden;el('analysis-details-body').hidden=!open;el('analysis-details-toggle').setAttribute('aria-expanded',String(open));el('analysis-details-icon').textContent=open?'▾':'▸';};
+  el('analysis-panel').querySelector('.terminal-analysis-strip').onclick=event=>{if(!event.target.closest('button,a,input,select,textarea'))el('analysis-details-toggle').click();};
   el('analysis-reset-view').onclick=()=>{resetAnalysisView();renderAnalysis();};
   function clearAnalysis(){
-    resetAnalysisView();
+    collapseAnalysisDetails();resetAnalysisView();
     if(main)for(const line of analysisLines)main.removePriceLine(line);
     analysisLines=[];analysisMarkers?.setMarkers([]);analysisRenderKey='';analysisSelection=null;analysisMarkerItems.clear();
     el('analysis-panel').hidden=true;el('analysis-condition').disabled=true;
@@ -790,7 +798,7 @@
     return cache.get(n);
   }
   function inspectAnalysis(item){
-    locateAnalysis(item);analysisSelection=item;
+    locateAnalysis(item);analysisSelection=item;if(el('analysis-details-body').hidden)el('analysis-details-toggle').title='Selected level: click this summary to see details';
     el('analysis-inspect').textContent=item.swing?`${item.label} at ${format(item.level)}: a confirmed local ${item.kind==='high'?'peak':'bottom (not stop loss)'}. Swing candle ${new Date(item.time*1000).toLocaleString()}; confirmation candle ${new Date(item.confirmed*1000).toLocaleString()} (local). The marker is drawn on the confirming candle.`:item.historical?`${item.label} at ${format(item.level)}. Break candle opened ${new Date(item.time*1000).toLocaleString()} (local); confirmed only at its close. Historical event; a new condition waits for a future matching break.`:`${C.rules[item.rule]} watches ${format(item.level)}. Swing confirmed by candle ${new Date(item.confirmed_time*1000).toLocaleString()} (local). Tracking level may move when new swings confirm.`;
     el('analysis-condition').disabled=!item.rule||!C.frames.includes(el('timeframe').value);
   }
@@ -803,6 +811,7 @@
     const tf=el('timeframe').value,n=Number(el('analysis-sensitivity').value),higher=el('analysis-higher').value,result=showStructure?chartStructure(tf,n):null,htf=showStructure?chartStructure(higher,n):null;
     const bias=value=>value===1?'Bullish':value===-1?'Bearish':'Undetermined';
     const stale=Date.now()/1000-market.quote_time>30;
+    el('analysis-freshness').textContent=stale?'Stale quotes':'';el('analysis-freshness').hidden=!stale;
     const higherValid=(()=>{const seconds=code=>{const [,unit,n]=intervalParts(code);return Number(n)*intervalUnits[unit][3];};return seconds(higher)>seconds(tf);})();
     el('analysis-summary').textContent=`${intervalLabel(tf)} structure · ${result?bias(result.bias):'Loading'}`;
     el('analysis-context').textContent=`${stale?'STALE QUOTES · Historical context only. ':''}${higherValid?`${higher}: ${htf?bias(htf.bias):'Loading broker history'}`:'Choose a higher timeframe in Analysis.'} · ${n} swing candles each side · ${result?.count||0} completed candles. ${result&&!result.bias?'Waiting for clear structure. ':''}Wicks do not count as breaks. Based on loaded broker history.`;
@@ -820,8 +829,8 @@
     events.forEach((e,i)=>analysisMarkerItems.set('analysis:'+i,{rule:e.type+(e.direction===1?'_UP':'_DOWN'),level:e.level,time:e.candle.time,historical:true,label:C.rules[e.type+(e.direction===1?'_UP':'_DOWN')]}));
     const markers=[...swings.slice(-4).map(p=>({id:'swing:'+p.time,time:p.confirmed,position:p.kind==='high'?'aboveBar':'belowBar',color:'#97abc6',shape:'circle',text:p.kind==='high'?'Swing high':'Swing low'})),...events.map((e,i)=>({id:'analysis:'+i,time:e.candle.time,position:e.direction===1?'belowBar':'aboveBar',color:e.direction===1?'#70e4c2':'#ef8798',shape:e.direction===1?'arrowUp':'arrowDown',text:`${e.direction===1?'↑':'↓'} ${e.type}`})).slice(-4)].sort((a,b)=>a.time-b.time);
     if(!analysisMarkers&&L.createSeriesMarkers)analysisMarkers=L.createSeriesMarkers(main,[],{autoScale:false});analysisMarkers?.setMarkers(markers);
-    el('analysis-levels').replaceChildren(...levels.map(item=>{const button=text('button',`${C.rules[item.rule]} · ${format(item.level)} · tracking`);button.type='button';button.onclick=()=>inspectAnalysis(item);analysisLines.push(main.createPriceLine({price:item.level,color:item.rule.endsWith('UP')?'#70e4c2':'#b7a2ef',lineWidth:1,lineStyle:L.LineStyle.Dashed,axisLabelVisible:true,title:`${C.rules[item.rule]} · tracking`}));return button;}));
-    for(const item of keyLevels){const button=text('button',`${item.label} · ${format(item.level)}`,'terminal-key-level-value');button.type='button';button.title='Locate and highlight '+item.label+' on the chart';button.setAttribute('aria-pressed',String(analysisLocated?.label===item.label));button.onclick=()=>locateAnalysis(item);el('analysis-levels').append(button);analysisLines.push(main.createPriceLine({price:item.level,color:analysisLocated?.label===item.label?'#ffe08a':'#bca574',lineWidth:analysisLocated?.label===item.label?3:1,lineStyle:L.LineStyle.Dotted,axisLabelVisible:true,title:item.label+' · broker candles'}));}
+    el('analysis-levels').replaceChildren(...levels.map(item=>{const button=text('button',`${C.rules[item.rule]} · ${format(item.level)} · tracking`);button.type='button';button.setAttribute('aria-pressed',String(analysisLocated?.label===C.rules[item.rule]&&analysisLocated.level===item.level));button.title='Click to highlight this level; click again to clear';button.onclick=()=>toggleAnalysisLevel(item,true);analysisLines.push(main.createPriceLine({price:item.level,color:item.rule.endsWith('UP')?'#70e4c2':'#b7a2ef',lineWidth:1,lineStyle:L.LineStyle.Dashed,axisLabelVisible:true,title:`${C.rules[item.rule]} · tracking`}));return button;}));
+    for(const item of keyLevels){const button=text('button',`${item.label} · ${format(item.level)}`,'terminal-key-level-value');button.type='button';button.title='Locate and highlight '+item.label+' on the chart';button.setAttribute('aria-pressed',String(analysisLocated?.label===item.label));button.onclick=()=>toggleAnalysisLevel(item);el('analysis-levels').append(button);analysisLines.push(main.createPriceLine({price:item.level,color:analysisLocated?.label===item.label?'#ffe08a':'#bca574',lineWidth:analysisLocated?.label===item.label?3:1,lineStyle:L.LineStyle.Dotted,axisLabelVisible:true,title:item.label+' · broker candles'}));}
     if(analysisLocated)analysisLines.push(main.createPriceLine({price:analysisLocated.level,color:'#ffe08a',lineWidth:3,lineStyle:L.LineStyle.Solid,axisLabelVisible:true,title:'Located · '+analysisLocated.label}));
     applyAnalysisScale();
     if(showStructure&&!levels.length)el('analysis-levels').append(text('span','No eligible unbroken level yet.','terminal-muted'));

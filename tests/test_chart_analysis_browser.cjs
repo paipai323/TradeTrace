@@ -24,9 +24,9 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_se
  bars[299]=[end,2,10,.1,2,100];await post({bars});await page.waitForTimeout(2300);
  assert.equal(await page.locator('#terminal-analysis-events').textContent(),previous,'forming candle cannot change confirmed events');
  bars[299]=originalLast;await post({bars});await page.waitForTimeout(2300);
- await page.locator('#terminal-analysis-levels button').first().click();await page.locator('#terminal-analysis-condition').click();
+ await page.locator('#terminal-analysis-levels button').first().click();assert.equal(await page.locator('#terminal-analysis-details-body').isVisible(),false);assert.ok((await page.locator('#terminal-analysis-panel').boundingBox()).height<85,'analysis starts compact');await page.locator('#terminal-analysis-details-toggle').click();await page.locator('#terminal-analysis-condition').click();
  await page.locator('#terminal-setup-builder').waitFor({state:'visible'});assert.equal(await page.locator('#terminal-condition-list .terminal-condition-row').count(),1);
- await page.locator('#terminal-builder-close').click();
+ await page.locator('#terminal-builder-close').click();await page.locator('#terminal-analysis-details-toggle').click();assert.equal(await page.locator('#terminal-analysis-details-body').isVisible(),false);
  const range=async()=>page.evaluate(()=>{const saved=JSON.parse(localStorage.getItem('tradetrace.terminal.v2'));const workspace=Object.values(saved.workspaces||{}).find(x=>Object.keys(x.views||{}).length);return Object.values(workspace.views)[0];});
  await page.locator('#terminal-fit').click();await page.waitForTimeout(600);const all=await range();
  await page.locator('#terminal-latest').click();await page.waitForTimeout(600);const latest=await range();assert.ok(latest.to-latest.from<all.to-all.from,'Latest must restore readable recent candles');
@@ -39,7 +39,7 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_se
  assert.equal(await page.locator('#terminal-analysis-levels button:not(.terminal-key-level-value)').count(),0);assert.equal(await page.locator('#terminal-analysis-condition').isVisible(),false);
  await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.terminal-key-level-value').length===4);assert.equal(await page.locator('#terminal-analysis-enabled').isChecked(),false);
 
- assert.ok(await page.locator('#terminal-analysis-panel').evaluate(e=>e.scrollWidth<=e.clientWidth+1));await page.locator('#terminal-analysis-panel').screenshot({path:path.join(root,'work/chart-analysis-mobile.png')});
+ assert.ok((await page.locator('#terminal-analysis-panel').boundingBox()).height<140,'mobile analysis stays compact');assert.ok(await page.locator('#terminal-analysis-panel').evaluate(e=>e.scrollWidth<=e.clientWidth+1));await page.locator('#terminal-analysis-panel').screenshot({path:path.join(root,'work/chart-analysis-mobile.png')});
  const beforeLocate=await range();
  assert.ok(await page.evaluate(()=>{const {chart,main}=window.__analysisTestChart,y=main.priceToCoordinate(1.3);return y<0||y>chart.paneSize(0).height;}),'fixture level starts off-screen');
  await page.locator('.terminal-key-level-value').first().click();
