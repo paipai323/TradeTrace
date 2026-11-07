@@ -259,3 +259,7 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .terminal-backtest-fields>*{min-width:0}#terminal-backtest input{min-width:0}#terminal-backtest{overflow-wrap:anywhere}#terminal-backtest>header{position:sticky;top:-18px;background:#0e1b2a;z-index:2;padding:10px 0}#terminal-backtest-chart,#terminal-backtest-equity-chart{min-width:0;overflow:hidden}@media(max-width:650px){#terminal-backtest>header{top:-12px}.terminal-backtest-fields{grid-template-columns:minmax(0,1fr)}}
 
 #terminal-backtest>header{height:auto;min-height:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:nowrap}#terminal-backtest>header>div{min-width:0}#terminal-backtest-close{flex-shrink:0}
+
+#terminal-backtest-attempt-table td{white-space:normal;min-width:75px;max-width:350px}#terminal-backtest-attempt-table td:nth-child(6){min-width:220px;overflow-wrap:anywhere}#terminal-backtest-attempts{margin:16px 0}
+
+#terminal-backtest [hidden]{display:none!important}

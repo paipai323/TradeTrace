@@ -177,3 +177,93 @@ class HistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'500,000 ticks'):load_history(source,threading.RLock(),request(),threading.Event(),lambda *args:None)
         cancel=threading.Event();cancel.set()
         with self.assertRaises(Cancelled):load_history(source,threading.RLock(),request(),cancel,lambda *args:None)
+
+
+class RepeatedTests(unittest.TestCase):
+    def repeated(self):
+        body=request();body.update(repeat=True,equity_mode='fixed',end=START+9)
+        data=fixture([[START,100,100.1],[START+2,102,102.1],[START+4,104,104.1],[START+4,100,100.1],[START+5,100,100.1],[START+7,102,102.1],[START+9,104,104.1]])
+        return body,data
+    def test_two_sequential_trades_never_reuse_closing_tick(self):
+        body,data=self.repeated();result=simulate(data,body)
+        self.assertEqual(result['state'],'repeated_complete');self.assertEqual(result['summary']['trades'],2)
+        self.assertAlmostEqual(result['summary']['net'],3.8)
+        self.assertEqual(result['attempts'][1]['started'],START+5)
+        self.assertGreater(result['attempts'][1]['started'],result['attempts'][0]['trade']['closed'])
+        self.assertEqual(result['summary']['wins'],2);self.assertIsNone(result['summary']['profit_factor']);self.assertTrue(result['summary']['no_losses'])
+    def test_percentage_sizing_fixed_versus_compounding(self):
+        body,data=self.repeated();body['equity']=1000.;body['settings']['sizing']='AUTO'
+        fixed=simulate(data,body);body['equity_mode']='compound';compound=simulate(data,body)
+        self.assertEqual([a['trade']['volume'] for a in fixed['attempts']],[6.,6.])
+        self.assertEqual([a['trade']['volume'] for a in compound['attempts']],[6.,6.1])
+        self.assertGreater(compound['attempts'][1]['sizing_equity'],body['equity'])
+        self.assertGreater(compound['closed_balance'],fixed['closed_balance'])
+        self.assertAlmostEqual(compound['equity_curve'][-1][1],compound['closed_balance'])
+    def test_new_attempt_recalculates_frozen_swing(self):
+        body,data=self.repeated();body['end']=START+190
+        body['settings']['invalidation']=dict(enabled=True,source='SWING',timeframe='M1',sensitivity=1,buffer=0)
+        data['ticks']=[[START,100,100.1],[START+2,102,102.1],[START+4,104,104.1],[START+185,100,100.1],[START+187,102,102.1],[START+189,104,104.1]]
+        for row in data['bars']['M1']:
+            if row[0]/1000==START-120:row[3]=97
+            if row[0]/1000==START:row[2]=105
+            if row[0]/1000==START+60:row[3]=96
+            if row[0]/1000==START+120:row[3]=98
+        result=simulate(data,body)
+        self.assertEqual(result['summary']['trades'],2)
+        self.assertEqual([a['invalidation']['level'] for a in result['attempts']],[97,96])
+    def test_missing_data_stops_and_retains_prior_trade(self):
+        body,data=self.repeated();body['end']=START+70
+        data['ticks']=data['ticks'][:3]+[[START+65,100,100.1]]
+        data['bars']['M1']=[row for row in data['bars']['M1'] if row[0]/1000!=START]
+        result=simulate(data,body)
+        self.assertEqual(result['state'],'repeated_stopped');self.assertEqual(result['summary']['trades'],1)
+        self.assertIn('Missing M1',result['stop_reason']);self.assertTrue(result['stopped_early'])
+    def test_pending_expiry_rearms_at_next_quote_after_expiry(self):
+        from unittest.mock import patch
+        from backtest import SimTerminal
+        body,data=self.repeated();body['end']=START+12;body['settings']['ticket'].update({'order-kind':'PENDING','order-price':100})
+        data['ticks']=[[START,100.5,100.6],[START+2,102,102.1],[START+6,100.5,100.6],[START+8,102,102.1],[START+10,104,104.1]]
+        original=SimTerminal.submit
+        def submit(sim,request):
+            result=original(sim,request);sim.trade['expires']=sim.now+3;return result
+        with patch.object(SimTerminal,'submit',submit):result=simulate(data,body)
+        self.assertEqual(result['summary']['expired'],2);self.assertEqual(result['summary']['trades'],0)
+        self.assertEqual(result['attempts'][1]['started'],START+6)
+    def test_attempt_limit_is_explicit_not_a_complete_period(self):
+        from unittest.mock import patch
+        body,data=self.repeated();body['simulate_trade']=False;body['end']=START+20
+        data['ticks']=[[START+offset,100 if offset==0 else 102,100.1 if offset==0 else 102.1] for offset in range(0,21,2)]
+        with patch('backtest.MAX_ATTEMPTS',2):result=simulate(data,body)
+        self.assertEqual(result['state'],'repeated_stopped');self.assertIn('Attempt limit',result['stop_reason'])
+        self.assertEqual(result['summary']['conditions_passed'],2);self.assertEqual(result['summary']['trades'],0);self.assertIsNone(result['summary']['win_rate'])
+    def test_open_trade_is_not_counted_as_a_closed_win(self):
+        body,data=self.repeated();body['end']=START+7
+        result=simulate(data,body)
+        self.assertEqual(result['summary']['trades'],1);self.assertEqual(result['summary']['open'],1)
+        self.assertIsNone(result['attempts'][-1]['trade']['net'])
+    def test_invalid_repeat_and_equity_modes(self):
+        for key,value in [('repeat','yes'),('equity_mode','double')]:
+            body=request();body[key]=value
+            with self.assertRaises(ValueError):validate_request(body)
+
+    def test_wins_losses_profit_factor_and_global_drawdown(self):
+        body,data=self.repeated();data['ticks'][-1]=[START+9,98,98.1]
+        result=simulate(data,body);stats=result['summary']
+        self.assertEqual(stats['wins'],1);self.assertEqual(stats['losses'],1);self.assertEqual(stats['win_rate'],50)
+        self.assertAlmostEqual(stats['net'],-2.2);self.assertAlmostEqual(stats['profit_factor'],1.9/4.1)
+        self.assertAlmostEqual(result['max_drawdown'],4.1);self.assertAlmostEqual(result['closed_balance'],9997.8)
+    def test_skipped_entry_reasons_are_retained_without_fake_trades(self):
+        body,data=self.repeated();body['settings']['entryQuality']=dict(enabled=True,min_rr=2,max_distance=0,target=0)
+        result=simulate(data,body)
+        self.assertEqual(result['summary']['trades'],0);self.assertGreaterEqual(result['summary']['skipped'],1)
+        skipped=[attempt for attempt in result['attempts'] if attempt['state']=='skipped']
+        self.assertTrue(skipped);self.assertTrue(all(attempt['message'] and attempt['trade'] is None for attempt in skipped))
+
+    def test_repeated_mode_records_initial_invalidation_and_waits_for_valid_start(self):
+        body,data=self.repeated();body['end']=START+6
+        body['settings']['invalidation']=dict(enabled=True,source='LEVEL',direction='BELOW',level=99)
+        data['ticks']=[[START,98,98.1],[START+2,100,100.1],[START+4,102,102.1],[START+6,104,104.1]]
+        result=simulate(data,body)
+        self.assertEqual(result['summary']['trades'],1);self.assertEqual(result['summary']['skipped'],1)
+        self.assertEqual(result['attempts'][0]['state'],'start_rejected');self.assertIn('already invalid',result['attempts'][0]['message'])
+        self.assertEqual(result['attempts'][1]['started'],START+2)

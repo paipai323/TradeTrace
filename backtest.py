@@ -13,6 +13,8 @@ from terminal import Terminal
 
 SECONDS={'M1':60,'M5':300,'M15':900,'M30':1800,'H1':3600,'H4':14400,'D1':86400}
 MAX_TICKS=500000
+MAX_ATTEMPTS=500
+MAX_TOTAL_EVENTS=20000
 
 class Cancelled(ValueError):pass
 
@@ -24,6 +26,7 @@ def validate_request(body):
     if not 0<body['equity']<=1e12 or not 0<=body['commission']<=10000 or not 0<=body['slippage']<=100000:raise ValueError('Invalid starting equity or costs.')
     if not isinstance(body.get('simulate_trade'),bool):raise ValueError('Choose conditions-only or a simulated trade.')
     if not isinstance(body.get('symbol'),str) or not 0<len(body['symbol'])<=128:raise ValueError('Choose a broker symbol.')
+    if not isinstance(body.get('repeat',False),bool) or body.get('equity_mode','fixed') not in ('fixed','compound'):raise ValueError('Choose single/repeated testing and fixed/compounding equity.')
     validate(body.get('rows'))
     if not isinstance(body.get('settings'),dict):raise ValueError('Setup settings are missing.')
     return copy.deepcopy(body)
@@ -43,7 +46,7 @@ class SimTerminal(Terminal):
         self.account=Row(login=1,server='Historical simulation',currency=dataset['currency'],equity=body['equity'],trade_mode=0)
         self.mt=SimMT(self);self.bridge=Row(check=lambda:None);self.previews={};self.trade=None;self.body=body
         self.tick_times=[tick[0] for tick in dataset['ticks']];self.histories=dataset['bars'];self.ends={tf:[bar[0]/1000+SECONDS[tf] for bar in bars] for tf,bars in self.histories.items()}
-        self.curve=[];self.peak=body['equity'];self.drawdown=0.;self.drawdown_percent=0.;self.last_curve=-math.inf;self.last_curve_state=None
+        self.cash=body['equity'];self.curve=[];self.peak=body['equity'];self.drawdown=0.;self.drawdown_percent=0.;self.last_curve=-math.inf;self.last_curve_state=None
     def connection(self,trading=False):return self.mt,self.account
     def _order_clock(self):return self.now
     def market(self,body):
@@ -96,7 +99,7 @@ class SimTerminal(Terminal):
         if trade and trade['state'] in ('open','closed'):
             net=trade['net'] if trade['state']=='closed' else (1 if trade['side']=='BUY' else -1)*((self.quote[1] if trade['side']=='BUY' else self.quote[2])-trade['entry'])*trade['volume']*self.factor-trade['commission']
             if trade['state']=='open':trade['floating_net']=net
-        equity=self.body['equity']+net;self.peak=max(self.peak,equity);dd=self.peak-equity
+        equity=self.cash+net;self.peak=max(self.peak,equity);dd=self.peak-equity
         self.drawdown=max(self.drawdown,dd);self.drawdown_percent=max(self.drawdown_percent,100*dd/self.peak)
         state=trade['state'] if trade else None
         if self.now-self.last_curve>=60 or state!=self.last_curve_state:
@@ -123,58 +126,119 @@ class SimulationRun(ConditionRun):
         if len(self.trace)>5000:raise ValueError('More than 5,000 condition events. Shorten the backtest period.')
 
 
+def _wording(value):
+    return value.replace('Check MT5 before starting again.','').replace('Check MT5.','').replace('Server monitoring','Historical simulation').replace('No order sent.','No simulated order created.').replace('local server monitoring','historical simulation').replace('One automatic submission. Check MT5 for final status.','One simulated order attempt.')
+
+
+def _attempt(runner,sim,number,started,ended):
+    run=runner.run;trade=copy.deepcopy(sim.trade)
+    state=trade['state'] if trade else 'conditions_passed' if run['phase']=='finished' and run['attempted'] and run['action']=='ALERT' else 'skipped' if run['phase']=='finished' and run['attempted'] else run['phase']
+    message=('Historical data interrupted this test: '+run['interruption']['detail']) if run.get('interruption') else _wording(run['message'])
+    events=[dict(event,message=_wording(event['message'])) for event in runner.trace]
+    if trade:
+        for event in events:
+            if event['type']=='Finished':event.update(type='Simulated order created',message='One '+trade['kind']+' simulation order created. No live broker operation.')
+        if trade.get('filled'):events.append(dict(at=int(trade['filled']*1000),type='Simulated fill',message=f"{trade['side']} {trade['volume']} lots at {trade['entry']}."))
+        if trade.get('closed'):events.append(dict(at=int(trade['closed']*1000),type='Simulated exit',message=f"{trade['reason']} at {trade['exit']}; net {trade['net']:.2f} {sim.account.currency}."))
+        events.sort(key=lambda event:event['at'])
+    return dict(number=number,state=state,phase=run['phase'],started=started,ended=ended,message=message,trade=trade,events=events,observations=copy.deepcopy(run['observations']),invalidation=copy.deepcopy(run['invalidation']),completed_steps=run['sequence'].index,sizing_equity=sim.account.equity)
+
+
+def repeated_summary(attempts):
+    trades=[attempt['trade'] for attempt in attempts if attempt.get('trade',{} ) and attempt['trade']['state']=='closed']
+    wins=[trade for trade in trades if trade['net']>0];losses=[trade for trade in trades if trade['net']<0];rs=[trade['r_multiple'] for trade in trades if finite(trade.get('r_multiple'))]
+    gross_profit=sum(trade['net'] for trade in wins);gross_loss=-sum(trade['net'] for trade in losses)
+    return dict(attempts=len(attempts),trades=len(trades),wins=len(wins),losses=len(losses),flat=len(trades)-len(wins)-len(losses),win_rate=len(wins)/len(trades)*100 if trades else None,net=sum(trade['net'] for trade in trades),average_r=sum(rs)/len(rs) if rs else None,total_r=sum(rs),r_count=len(rs),profit_factor=gross_profit/gross_loss if gross_loss else None,no_losses=bool(wins) and not losses,expired=sum(attempt['state']=='expired' for attempt in attempts),skipped=sum(attempt['state'] in ('skipped','invalidated','start_rejected') for attempt in attempts),open=sum(attempt['state']=='open' for attempt in attempts),pending=sum(attempt['state']=='pending' for attempt in attempts),conditions_passed=sum(attempt['state']=='conditions_passed' for attempt in attempts))
+
+
 def simulate(dataset,body,cancel=None,progress=lambda *args:None):
     cancel=cancel or threading.Event();ticks=[tick for tick in dataset['ticks'] if body['start']<=tick[0]<=body['end']]
     if cancel.is_set():raise Cancelled('Backtest cancelled.')
     if not ticks:raise ValueError('No valid Bid/Ask ticks in the chosen period.')
-    sim=SimTerminal(dict(dataset,ticks=ticks),body);settings=copy.deepcopy(body['settings']);original_action=settings.get('action')
-    settings['action']='AUTO' if body['simulate_trade'] else 'ALERT'
-    runner=SimulationRun(sim,threading.RLock(),lambda:sim.now,2)
-    runner.start(dict(request_id='simulation',symbol=body['symbol'],expected_account='1',expected_server=sim.account.server,rows=body['rows'],settings=settings))
-    next_poll=sim.now+2;sim.mark_equity();processed=0
+    repeat=body.get('repeat',False);equity_mode=body.get('equity_mode','fixed')
+    sim=SimTerminal(dict(dataset,ticks=ticks),body);settings=copy.deepcopy(body['settings']);settings['action']='AUTO' if body['simulate_trade'] else 'ALERT'
+    runner=None;attempts=[];processed=0;next_poll=sim.now+2;started=sim.now;finished_at=None;cooldown=0;halt=False;stop_reason='';skipped_samples=0;event_count=0
+    def start_cycle():
+        nonlocal runner,started,next_poll,finished_at,cooldown,halt,stop_reason
+        if cancel.is_set():raise Cancelled('Backtest cancelled.')
+        sim.trade=None;sim.previews.clear();sim.account.equity=body['equity'] if equity_mode=='fixed' else sim.cash;started=sim.now
+        fresh=SimulationRun(sim,threading.RLock(),lambda:sim.now,2)
+        try:fresh.start(dict(request_id='simulation-'+str(len(attempts)+1),symbol=body['symbol'],expected_account='1',expected_server=sim.account.server,rows=body['rows'],settings=copy.deepcopy(settings)))
+        except ValueError as error:
+            reason=str(error);dynamic_start=('already invalid at the current Bid' in reason or 'usable confirmed invalidation swing' in reason)
+            if not repeat or not attempts and not dynamic_start:raise
+            attempts.append(dict(number=len(attempts)+1,state='start_rejected',started=sim.now,ended=sim.now,message=reason,trade=None,events=[dict(at=int(sim.now*1000),type='Setup not initialized',message=reason)],observations=[],invalidation=None,completed_steps=0,sizing_equity=sim.account.equity))
+            finished_at=sim.now;cooldown=2;runner=None
+            if 'usable confirmed invalidation swing' in reason:
+                seconds=SECONDS[(settings.get('invalidation') or {}).get('timeframe','M5')]
+                cooldown=max(2,(math.floor(sim.now/seconds)+1)*seconds-sim.now)
+            if 'Missing ' in reason or 'history' in reason.lower():halt=True;stop_reason=reason
+            if len(attempts)>=MAX_ATTEMPTS:halt=True;stop_reason=f'Attempt limit ({MAX_ATTEMPTS}) reached; shorten the period.'
+            return
+        runner=fresh;next_poll=sim.now+2;sim.mark_equity()
+    def finish_cycle():
+        nonlocal runner,finished_at,cooldown,halt,stop_reason,skipped_samples,event_count
+        if runner is None:return
+        trade=sim.trade
+        if trade and trade['state'] not in ('closed','expired'):return
+        if not trade and runner.run['phase'] in ('running','paused'):return
+        attempt=_attempt(runner,sim,len(attempts)+1,started,sim.now);attempts.append(attempt)
+        skipped_samples+=runner.skipped_quote_samples;event_count+=len(attempt['events'])
+        if trade and trade['state']=='closed':sim.cash+=trade['net']
+        if runner.run.get('interruption') or attempt['state']=='stopped':halt=True;stop_reason=attempt['message']
+        finished_at=sim.now;cooldown=0 if trade else 2
+        sim.trade=None;runner=None
+        if not repeat:halt=True
+        elif sim.cash<=0:halt=True;stop_reason='Simulated equity depleted. Further setups were not armed.'
+        elif len(attempts)>=MAX_ATTEMPTS:halt=True;stop_reason=f'Attempt limit ({MAX_ATTEMPTS}) reached; shorten the period.'
+        elif event_count>=MAX_TOTAL_EVENTS:halt=True;stop_reason=f'Event limit ({MAX_TOTAL_EVENTS}) reached; shorten the period.'
     def poll(at):
         sim.now=at
-        if runner.run['phase'] in ('running','paused'):runner.tick();sim.tick_trade()
+        if runner and runner.run['phase'] in ('running','paused'):
+            runner.tick();sim.tick_trade();finish_cycle()
+    start_cycle()
     for index,quote in enumerate(ticks):
         if index%1000==0:
             if cancel.is_set():raise Cancelled('Backtest cancelled.')
             progress('Simulating',index/len(ticks))
-        while next_poll<quote[0]:
-            if runner.run['phase'] not in ('running','paused'):break
+        if sim.trade and sim.trade['state']=='pending' and sim.trade['expires'] and sim.trade['expires']<=quote[0]:
+            sim.now=sim.trade['expires'];sim.trade.update(state='expired',message='Simulated pending order expired unfilled.');finish_cycle()
+        while runner and runner.run['phase'] in ('running','paused') and next_poll<quote[0] and not halt:
             poll(next_poll);next_poll+=2
-        sim.now=quote[0];sim.quote=quote;sim.tick_trade()
-        if quote[0]>=next_poll and runner.run['phase'] in ('running','paused'):poll(quote[0]);next_poll=quote[0]+2;sim.tick_trade()
+        if halt:break
+        sim.now=quote[0];sim.quote=quote
+        if runner is None and repeat and finished_at is not None and quote[0]>finished_at and quote[0]>=finished_at+cooldown:start_cycle()
+        if halt:break
+        sim.tick_trade();finish_cycle()
+        if runner and runner.run['phase'] in ('running','paused') and quote[0]>=next_poll:poll(quote[0]);next_poll=quote[0]+2
         processed=index+1
-        if sim.trade and sim.trade['state'] in ('closed','expired'):break
-        if not sim.trade and runner.run['phase'] not in ('running','paused'):break
-    if not sim.trade and runner.run['phase'] in ('running','paused'):
-        while next_poll<=body['end'] and runner.run['phase'] in ('running','paused'):
-            if cancel.is_set():raise Cancelled('Backtest cancelled.')
-            poll(next_poll);next_poll+=2
+        if halt:break
+    while runner and runner.run['phase'] in ('running','paused') and next_poll<=body['end'] and not halt:
+        if cancel.is_set():raise Cancelled('Backtest cancelled.')
+        poll(next_poll);next_poll+=2
     if sim.trade and sim.trade['state']=='pending' and sim.trade['expires'] and body['end']>=sim.trade['expires']:
-        sim.trade.update(state='expired',message='Simulated pending order expired unfilled.')
-    sim.mark_equity();run=runner.run;trade=sim.trade
-    state=trade['state'] if trade else 'conditions_passed' if run['phase']=='finished' and run['attempted'] and not body['simulate_trade'] else run['phase']
+        sim.now=sim.trade['expires'];sim.trade.update(state='expired',message='Simulated pending order expired unfilled.');finish_cycle()
+    if runner:
+        attempts.append(_attempt(runner,sim,len(attempts)+1,started,body['end']));skipped_samples+=runner.skipped_quote_samples
+    sim.mark_equity();last=attempts[-1]
+    state=('repeated_stopped' if stop_reason else 'repeated_complete') if repeat else last['state']
+    # Preserve the existing single-run state for non-order failures.
+    if not repeat and last['state']=='skipped' and last.get('phase')=='finished':state='finished'
     warnings=list(dataset.get('warnings',[]))
     if ticks[0][0]-body['start']>5:warnings.append('No quote at the requested start: simulation began at the first available tick.')
     if ticks[-1][0]<body['end']-30:warnings.append('Tick coverage ends more than 30 seconds before the requested end.')
     gaps=[b[0]-a[0] for a,b in zip(ticks,ticks[1:]) if b[0]-a[0]>30]
     if gaps:warnings.append(f'{len(gaps)} quote gaps over 30 seconds; largest {max(gaps):.1f} seconds. Quiet or missing-record intervals are reported as data gaps, not live connection failures. Stale quote samples are skipped until a supplied fresh tick; configured sequence gap/timeout resets still apply.')
-    if runner.skipped_quote_samples:warnings.append(f'{runner.skipped_quote_samples} two-second samples skipped because the last supplied quote was over 30 seconds old. No condition evaluation or simulated entry used those stale samples.')
+    if skipped_samples:warnings.append(f'{skipped_samples} two-second samples skipped because the last supplied quote was over 30 seconds old. No condition evaluation or simulated entry used those stale samples.')
     warnings.append('Historical gaps can mean a quiet market or missing broker records; the simulation cannot distinguish them. Live pause/resume and connection-health timers are not applied to historical silence.')
-    warnings+=['UTC timeframe durations are used for candle availability; historical broker session/calendar changes are not reconstructed.', 'Two-second condition sampling; fills and exits use every supplied Bid/Ask tick. No interpolated quotes.', 'Current broker contract/lot/stop rules and a frozen current profit conversion are used; historical FX conversions and historical broker-rule changes are not reconstructed.', 'Spread comes from historical Bid/Ask. Slippage is adverse for market/stop fills and SL exits; limit/TP fills use their requested level. Commission is round-trip per lot; swaps, margin calls, liquidity and partial fills are not modeled.', 'Review-mode drafts are simulated without a human confirmation delay when Simulate trade is selected. Linked setups are excluded: this test runs one setup only.']
-    chart=dataset['bars']['M5'];chart=[row for row in chart if body['start']-30000<=row[0]/1000 and row[0]/1000+300<=body['end']]
-    curves=sim.curve;stride=max(1,math.ceil(len(curves)/2000))
-    def wording(value):return value.replace('Check MT5 before starting again.','').replace('Check MT5.','').replace('Server monitoring','Historical simulation').replace('No order sent.','No simulated order created.').replace('local server monitoring','historical simulation').replace('One automatic submission. Check MT5 for final status.','One simulated order attempt.')
-    message=('Historical data interrupted this test: '+run['interruption']['detail']) if run.get('interruption') else wording(run['message'])
-    events=[dict(event,message=wording(event['message'])) for event in runner.trace]
-    if trade:
-        for event in events:
-            if event['type']=='Finished':event.update(type='Simulated order created',message='One '+trade['kind']+' simulation order created. No live broker operation.')
-        if trade.get('filled'):events.append(dict(at=int(trade['filled']*1000),type='Simulated fill',message=f"{trade['side']} {trade['volume']} lots at {trade['entry']}."))
-        if trade.get('closed'):events.append(dict(at=int(trade['closed']*1000),type='Simulated exit',message=f"{trade['reason']} at {trade['exit']}; net {trade['net']:.2f} {dataset['currency']}."))
-        events.sort(key=lambda event:event['at'])
-    return dict(state=state,message=message,trade=trade,events=events,observations=run['observations'],invalidation=run['invalidation'],completed_steps=run['sequence'].index,total_steps=len(run['rows']),historical_gap_policy='skip_stale_samples',gap_count=len(gaps),largest_gap=max(gaps,default=0),skipped_quote_samples=runner.skipped_quote_samples,requested_start=body['start'],effective_start=ticks[0][0],requested_end=body['end'],last_tick=ticks[-1][0],processed_ticks=processed,loaded_ticks=len(ticks),currency=dataset['currency'],digits=dataset['spec']['digits'],tick_size=dataset['spec']['trade_tick_size'],initial_equity=body['equity'],max_drawdown=sim.drawdown,max_drawdown_percent=sim.drawdown_percent,equity_curve=curves[::stride],chart_bars=chart,chart_timeframe='M5',warnings=warnings,settings=body['settings'],source_action=original_action,simulated_execution=body['simulate_trade'],source_account=body.get('expected_account'),source_server=body.get('expected_server'),symbol=body['symbol'])
+    warnings+=['UTC timeframe durations are used for candle availability; historical broker session/calendar changes are not reconstructed.', 'Two-second condition sampling; fills and exits use every supplied Bid/Ask tick. No interpolated quotes.', 'Current broker contract/lot/stop rules and a frozen current profit conversion are used; historical FX conversions and historical broker-rule changes are not reconstructed.', 'Spread comes from historical Bid/Ask. Slippage is adverse for market/stop fills and SL exits; limit/TP fills use their requested level. Commission is round-trip per lot; swaps, margin calls, liquidity and partial fills are not modeled.', 'Review-mode drafts are simulated without a human confirmation delay when Simulate trade is selected. Linked setups are excluded.']
+    if repeat:warnings.append(f'Repeated mode: one setup/position at a time, re-armed on a strictly later supplied tick after closure/expiry; alerts, cancellations and skips wait at least two seconds. Swing levels are re-established from then-closed history; manual levels stay fixed. Percentage sizing uses {equity_mode} equity; manual lots do not change. At most {MAX_ATTEMPTS} attempts / {MAX_TOTAL_EVENTS} events. Missing required data stops the run. A persistent live price condition can trigger again on a later attempt.')
+    if stop_reason:warnings.append('Run stopped early: '+stop_reason)
+    chart=[row for row in dataset['bars']['M5'] if body['start']-30000<=row[0]/1000 and row[0]/1000+300<=body['end']]
+    stride=max(1,math.ceil(len(sim.curve)/2000));curve=sim.curve[::stride]
+    if sim.curve and (not curve or curve[-1]!=sim.curve[-1]):curve.append(sim.curve[-1])
+    summary=repeated_summary(attempts)
+    return dict(state=state,message=stop_reason or last['message'],trade=last['trade'],events=last['events'],observations=last['observations'],invalidation=last['invalidation'],completed_steps=last['completed_steps'],total_steps=len(body['rows']),repeat=repeat,equity_mode=equity_mode,attempts=attempts if repeat else [],summary=summary,stopped_early=bool(stop_reason) if repeat else False,stop_reason=stop_reason,closed_balance=body['equity']+summary['net'],historical_gap_policy='skip_stale_samples',gap_count=len(gaps),largest_gap=max(gaps,default=0),skipped_quote_samples=skipped_samples,requested_start=body['start'],effective_start=ticks[0][0],requested_end=body['end'],last_tick=ticks[-1][0],processed_ticks=processed,loaded_ticks=len(ticks),currency=dataset['currency'],digits=dataset['spec']['digits'],tick_size=dataset['spec']['trade_tick_size'],initial_equity=body['equity'],max_drawdown=sim.drawdown,max_drawdown_percent=sim.drawdown_percent,equity_curve=curve,chart_bars=chart,chart_timeframe='M5',warnings=warnings,settings=body['settings'],source_action=body['settings'].get('action'),simulated_execution=body['simulate_trade'],source_account=body.get('expected_account'),source_server=body.get('expected_server'),symbol=body['symbol'])
 
 
 def load_history(terminal,lock,body,cancel,progress):

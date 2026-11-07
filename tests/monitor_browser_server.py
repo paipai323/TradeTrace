@@ -107,7 +107,10 @@ if os.environ.get('TRADETRACE_TEST_BACKTEST')=='1':
         for frame,seconds in [('M1',60),('M5',300)]:
             base=int(begin//seconds)*seconds
             histories[frame]=[[stamp*1000,1.103,1.108,1.102,1.103,10] for stamp in range(base-60*seconds,int(end)+seconds,seconds)]
-        return dict(ticks=[[begin,1.103,1.1031],[begin+gap,1.105,1.1051],[begin+gap+2,1.107,1.1071]],bars=histories,spec=dict(point=.00001,trade_tick_size=.00001,volume_min=.01,volume_max=100,volume_step=.01,trade_stops_level=0,digits=5,expiration_mode=4),currency='USD',money_per_price_lot=100000,warnings=['Synthetic fixture history only.'])
+        ticks=[[begin,1.103,1.1031],[begin+gap,1.105,1.1051],[begin+gap+2,1.107,1.1071]]
+        if body.get('repeat'):ticks += [[begin+gap+3,1.103,1.1031],[begin+gap+5,1.105,1.1051],[begin+gap+7,1.107,1.1071]]
+        if body.get('repeat') and not body['simulate_trade'] and body['slippage']==13:ticks=[[begin+i*2,1.103 if i==0 else 1.105,1.1031 if i==0 else 1.1051] for i in range(121)]
+        return dict(ticks=ticks,bars=histories,spec=dict(point=.00001,trade_tick_size=.00001,volume_min=.01,volume_max=100,volume_step=.01,trade_stops_level=0,digits=5,expiration_mode=4),currency='USD',money_per_price_lot=100000,warnings=['Synthetic fixture history only.'])
     server.backtests=Backtests(terminal,server.api_lock,fake_history)
 
 
