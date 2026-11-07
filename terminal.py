@@ -128,6 +128,8 @@ class Terminal:
         self.bridge.check()
         return dict(account=str(account.login),server=account.server,currency=account.currency,equity=account.equity,risk=total,risk_percent=total/account.equity*100 if account.equity>0 else None,unknown=unknown,items=items,checked_at=time.time(),note='Open positions: additional loss from current quote to SL. Pending: entry to SL. Gross estimate; gaps, costs and slippage excluded. No hedge offsets assumed.')
 
+    def _order_clock(self):return time.time()
+
     def calculate_condition_plan(self, body):
         """Calculate condition prices and sizing without order checks or review tokens."""
         mt,account=self.connection(trading=True)
@@ -137,7 +139,7 @@ class Terminal:
         info,tick=mt.symbol_info(symbol),mt.symbol_info_tick(symbol)
         if info is None or tick is None or side not in ('BUY','SELL'):
             raise ValueError('Select a valid symbol and side.')
-        if time.time()-tick.time>30 or tick.time>time.time()+5 or not (0<tick.bid<=tick.ask):
+        if self._order_clock()-tick.time>30 or tick.time>self._order_clock()+5 or not (0<tick.bid<=tick.ask):
             raise ValueError('Quote is stale or invalid.')
         settings=body.get('auto_plan')
         if not isinstance(settings,dict):raise ValueError('Automatic trade plan settings are missing.')
@@ -185,7 +187,7 @@ class Terminal:
             expiry=number('expiry',1,1440)
             if not expiry.is_integer():raise ValueError('Expiry must be whole minutes.')
             if not int(getattr(info,'expiration_mode',0))&4:raise ValueError('Broker does not support specified pending-order expiry for this symbol.')
-            expires_at=int(time.time()+expiry*60)
+            expires_at=int(self._order_clock()+expiry*60)
         adverse=entry+direction*20*info.point if entry_mode in ('MARKET','CONFIRM') else entry
         distance=direction*(adverse-stop)
         if stop<=0 or distance<=0 or direction*(entry-stop)<=0:raise ValueError('Confirmed swing and buffer do not give a valid stop beyond entry.')
@@ -296,7 +298,7 @@ class Terminal:
         if body.get('condition_breakout') and body.get('order_kind','MARKET')=='MARKET' and tick:check_breakout(body['condition_breakout'],body.get('side'),tick)
         if info is None or tick is None or side not in ('BUY', 'SELL'):
             raise ValueError('Select a valid symbol and side.')
-        if time.time() - tick.time > 30 or tick.time > time.time() + 5 or not (0 < tick.bid <= tick.ask):
+        if self._order_clock() - tick.time > 30 or tick.time > self._order_clock() + 5 or not (0 < tick.bid <= tick.ask):
             raise ValueError('Quote is stale or invalid. Wait for a fresh market quote.')
         volume, sl, tp = [float(body.get(k) or 0) for k in ('volume', 'sl', 'tp')]
         if not all(math.isfinite(v) for v in (volume, sl, tp)) or min(sl, tp) < 0:
@@ -346,7 +348,7 @@ class Terminal:
                        type_time=mt.ORDER_TIME_GTC, type_filling=mt.ORDER_FILLING_RETURN if pending else filling, comment='TradeTrace close' if position is not None else 'TradeTrace')
         if body.get('condition_expires_at') is not None:
             expires=body['condition_expires_at']
-            if not pending or not isinstance(expires,int) or expires<=time.time():raise ValueError('Retest order expiry has passed. Start again.')
+            if not pending or not isinstance(expires,int) or expires<=self._order_clock():raise ValueError('Retest order expiry has passed. Start again.')
             if not int(getattr(info,'expiration_mode',0))&4:raise ValueError('Broker does not support specified pending-order expiry.')
             request['type_time']=mt.ORDER_TIME_SPECIFIED;request['expiration']=expires
         if position is not None:request['position']=position

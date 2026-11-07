@@ -2003,4 +2003,72 @@
   pollServerConditions();
   window.addEventListener('DOMContentLoaded',()=>connectWorkspace(true));
   setInterval(()=>{if(!running&&!connecting&&!autoReconnectBlocked&&!document.hidden&&!el('pane').hidden&&Date.now()>=nextAutoConnect)connectWorkspace(true);else refresh();},2000);
+
+  let backtestSnapshot=null,backtestJob=null,backtestTimer=null,backtestChart=null,backtestEquityChart=null,backtestBusy=false,backtestPolling=false;
+  const backtestActive=()=>['loading','running'].includes(backtestJob?.state);
+  function captureBacktest(){
+    if(backtestActive()||backtestBusy)return;
+    if(!market)throw Error('Connect MT5 and load the setup symbol first.');
+    el('backtest-result').hidden=true;el('backtest-result').dataset.job='';
+    backtestSnapshot={symbol:el('symbol').value,expected_account:market.account,expected_server:market.server,rows:structuredClone(conditionRows()),settings:structuredClone(conditionComparisonSettings())};
+    el('backtest-snapshot').textContent=`${readMonitorSettings().name||'Unnamed draft'} · ${backtestSnapshot.symbol} · ${market.server} / ${market.account} · ${market.currency||'account currency'}. `+shortDraftStory();
+    el('backtest-equity').value=market.equity||10000;el('backtest-execution').value=el('condition-action').value==='ALERT'?'conditions':'trade';
+  }
+  function backtestControls(){const busy=backtestBusy||backtestActive();for(const name of ['run','capture','start','end','equity','commission','slippage','execution'])el('backtest-'+name).disabled=busy;el('backtest-cancel').disabled=!backtestActive();}
+  function showBacktest(){
+    try{if(!backtestSnapshot)captureBacktest();if(el('setup-builder').open)closeSetupBuilder(true);el('backtest').showModal();if(backtestActive())pollBacktest();}catch(error){status(error.message);}
+  }
+  el('backtest-open').onclick=showBacktest;
+  const backtestBuilderButton=text('button','Backtest draft');backtestBuilderButton.type='button';backtestBuilderButton.onclick=showBacktest;
+  el('builder-mode').before(backtestBuilderButton);
+  el('backtest-capture').onclick=()=>{try{captureBacktest();el('backtest-status').textContent='Current draft captured. Review dates and simulation settings before Run.';}catch(error){el('backtest-status').textContent=error.message;}};
+  const localDate=value=>{const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+  el('backtest-end').value=localDate(Date.now()-60000);el('backtest-start').value=localDate(Date.now()-25*3600000);
+  el('backtest-close').onclick=()=>el('backtest').close();
+  el('backtest-run').onclick=async()=>{
+    if(backtestBusy||backtestActive())return;backtestBusy=true;backtestControls();el('backtest-result').hidden=true;el('backtest-status').textContent='Starting isolated historical simulation…';
+    try{
+      if(!backtestSnapshot)throw Error('Use current draft first.');
+      const body={...structuredClone(backtestSnapshot),start:new Date(el('backtest-start').value).getTime()/1000,end:new Date(el('backtest-end').value).getTime()/1000,equity:Number(el('backtest-equity').value),commission:Number(el('backtest-commission').value),slippage:Number(el('backtest-slippage').value),simulate_trade:el('backtest-execution').value==='trade'};
+      if(![body.start,body.end,body.equity,body.commission,body.slippage].every(Number.isFinite))throw Error('Enter valid dates, equity and costs.');
+      if(body.equity<=0||body.commission<0||body.slippage<0||body.end<=body.start||body.end-body.start>7*86400||body.end>Date.now()/1000)throw Error('Choose a past period up to 7 days, positive equity and nonnegative costs.');
+      C.validate(body.rows);const response=await call('backtest/start',body);backtestJob=response.job;renderBacktestJob();scheduleBacktest();
+    }catch(error){el('backtest-status').textContent='Backtest not started: '+error.message;}
+    finally{backtestBusy=false;backtestControls();}
+  };
+  function scheduleBacktest(){clearTimeout(backtestTimer);if(backtestActive())backtestTimer=setTimeout(pollBacktest,1000);}
+  async function pollBacktest(){
+    if(backtestPolling||!backtestJob)return;backtestPolling=true;
+    try{const response=await call('backtest/status',{id:backtestJob.id});backtestJob=response.job;renderBacktestJob();}
+    catch(error){el('backtest-status').textContent='Backtest status unavailable: '+error.message+'. Checking again; no test is restarted automatically.';if(error.message.includes('no longer available'))backtestJob={...backtestJob,state:'error'};}
+    finally{backtestPolling=false;backtestControls();scheduleBacktest();}
+  }
+  el('backtest-cancel').onclick=async()=>{if(!backtestJob)return;try{backtestJob=(await call('backtest/cancel',{id:backtestJob.id})).job;el('backtest-status').textContent='Cancellation requested; waiting for the current history read to return.';scheduleBacktest();}catch(error){el('backtest-status').textContent='Cancel not confirmed: '+error.message;}};
+  function renderBacktestJob(){
+    const job=backtestJob;if(!job)return;el('backtest-status').textContent=job.error||`${job.stage} · ${job.progress}%`;
+    if(job.state==='done'&&job.result&&el('backtest-result').dataset.job!==job.id){el('backtest-result').dataset.job=job.id;renderBacktestResult(job.result);}
+    backtestControls();
+  }
+  function renderBacktestResult(result){
+    el('backtest-result').hidden=false;const trade=result.trade,summary=el('backtest-summary');summary.replaceChildren();
+    const label=({running:'Conditions not completed',paused:'Paused by historical quote gap',conditions_passed:'All conditions passed',open:'Position still open at end',pending:'Pending order unfilled at end',closed:'Simulated trade closed',expired:'Pending order expired',invalidated:'Setup cancelled',skipped:'Entry skipped',stopped:'Setup stopped',finished:'Finished without a simulated fill'})[result.state]||result.state;
+    summary.append(text('h3',label),text('p',`${result.completed_steps}/${result.total_steps} conditions passed · ${result.processed_ticks} ticks processed / ${result.loaded_ticks} loaded · ${result.currency}`),text('p',`Requested ${new Date(result.requested_start*1000).toLocaleString()} → ${new Date(result.requested_end*1000).toLocaleString()}. First quote ${new Date(result.effective_start*1000).toLocaleString()}; last supplied quote ${new Date(result.last_tick*1000).toLocaleString()}.`),text('p',`Maximum simulated drawdown ${result.max_drawdown.toFixed(2)} ${result.currency} (${result.max_drawdown_percent.toFixed(2)}%).`));
+    if(trade){summary.append(text('p',`${trade.side} ${trade.kind} · ${trade.volume} lots · entry ${trade.entry??trade.requested_entry} · SL ${trade.sl} · TP ${trade.tp}`));if(Number.isFinite(trade.net))summary.append(text('strong',`Net ${trade.net.toFixed(2)} ${result.currency}${Number.isFinite(trade.r_multiple)?' · '+trade.r_multiple.toFixed(2)+'R':''} · ${trade.reason}`));else if(Number.isFinite(trade.floating_net))summary.append(text('p',`Unrealized net ${trade.floating_net.toFixed(2)} ${result.currency} · not a completed trade.`));}
+    if(!trade)summary.append(text('p',result.message));
+    el('backtest-warnings').replaceChildren(...result.warnings.map(value=>text('li',value)));
+    backtestChart?.remove();backtestEquityChart?.remove();
+    const options={autoSize:true,layout:{background:{type:L.ColorType.Solid,color:'#0d1420'},textColor:'#b4c5d8'},grid:{vertLines:{color:'#1a293b'},horzLines:{color:'#1a293b'}},timeScale:{timeVisible:true}};
+    backtestChart=L.createChart(el('backtest-chart'),options);const series=backtestChart.addSeries(L.CandlestickSeries,{upColor:'#43c9a0',downColor:'#ef7385',borderVisible:false,wickUpColor:'#43c9a0',wickDownColor:'#ef7385',priceFormat:{type:'price',precision:result.digits??5,minMove:result.tick_size||.00001}});
+    series.setData(result.chart_bars.map(row=>({time:row[0]/1000,open:row[1],high:row[2],low:row[3],close:row[4]})));
+    const markers=[],times=new Set(result.chart_bars.map(row=>row[0]/1000));
+    const marker=(at,name,color)=>{const time=Math.floor(at/300)*300;if(times.has(time))markers.push({time,position:'aboveBar',shape:'circle',color,text:name});};
+    for(const event of result.observations){if(event.type==='passed')marker(event.observed_at/1000,'Step '+(event.index+1),'#b5a3ff');}
+    if(trade){if(trade.filled)marker(trade.filled,'Entry','#e4bd70');if(trade.closed)marker(trade.closed,'Exit','#70e4c2');for(const [key,color] of [['entry','#e4bd70'],['sl','#ef7385'],['tp','#43c9a0']])if(trade[key]>0)series.createPriceLine({price:trade[key],color,title:'Simulated '+key.toUpperCase(),lineStyle:L.LineStyle.Dashed,axisLabelVisible:true});}
+    if(result.invalidation?.enabled)series.createPriceLine({price:result.invalidation.level,color:'#ff8795',title:'Setup cancellation',lineStyle:L.LineStyle.Dashed});
+    const bounds=[trade?.entry,trade?.sl,trade?.tp,result.invalidation?.level].filter(value=>Number.isFinite(value)&&value>0);if(bounds.length)series.applyOptions({autoscaleInfoProvider:base=>{const info=base();return info?{...info,priceRange:{minValue:Math.min(info.priceRange.minValue,...bounds),maxValue:Math.max(info.priceRange.maxValue,...bounds)}}:info;}});
+    if(L.createSeriesMarkers)L.createSeriesMarkers(series,markers.sort((a,b)=>a.time-b.time));backtestChart.timeScale().fitContent();
+    backtestEquityChart=L.createChart(el('backtest-equity-chart'),options);const equity=backtestEquityChart.addSeries(L.LineSeries,{color:'#70e4c2',lineWidth:2});equity.setData([...new Map(result.equity_curve.map(row=>[Math.floor(row[0]/1000),{time:Math.floor(row[0]/1000),value:row[1]}])).values()]);backtestEquityChart.timeScale().fitContent();
+    const events=el('backtest-events');events.replaceChildren(text('h3','Condition timeline'));
+    for(const event of result.events){const row=text('p'),button=text('button',new Date(event.at).toLocaleString()+' · '+event.type);button.type='button';button.onclick=()=>{const time=event.at/1000;backtestChart.timeScale().setVisibleRange({from:time-3600,to:time+3600});};row.append(button,document.createTextNode(' '+event.message));events.append(row);}
+  }
 })();

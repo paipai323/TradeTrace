@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from core import Bridge, running_terminals
 from terminal import Terminal
+from backtest import Backtests
 from condition_monitor import ConditionMonitor
 from keep_awake import KeepAwake
 from restart_resume import RestartPolicy
@@ -22,12 +23,13 @@ bridge = Bridge()
 terminal = Terminal(bridge)
 token = secrets.token_urlsafe(32)
 api_lock = threading.RLock()
+backtests = Backtests(terminal,api_lock)
 condition_monitor = ConditionMonitor(terminal, api_lock, storage_path=Path(__file__).parent / '.local' / 'condition-setups.json',keep_awake=KeepAwake(Path(__file__).parent / '.local' / 'keep-awake.json'),resume_policy=RestartPolicy(Path(__file__).parent / '.local' / 'restart-resume.json'))
 VERSION = '1.18.0'
 APP_ID = 'local-mt5-replay'
 APP_ROOT = Path(__file__).resolve().parent
 BUILD = hashlib.sha256(b''.join((APP_ROOT / f).read_bytes() for f in
-    ['restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
+    ['backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
 
 
 def health():
@@ -93,6 +95,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_POST(self):
+        if self.path in ('/api/backtest/start','/api/backtest/status','/api/backtest/cancel'):
+            if self.headers.get('X-Replay-Token')!=token:return self.send({'error':'Unauthorized'},403)
+            try:
+                length=int(self.headers.get('Content-Length',0))
+                if not 0<length<128*1024:raise ValueError('Invalid request length')
+                body=json.loads(self.rfile.read(length))
+                if not isinstance(body,dict):raise ValueError('Invalid backtest request')
+                method={'/api/backtest/start':backtests.start,'/api/backtest/status':backtests.status,'/api/backtest/cancel':backtests.cancel}[self.path]
+                self.send(method(body))
+            except (ValueError,TypeError,KeyError) as error:self.send({'error':str(error)},400)
+            return
         # Record Stop intent before waiting for an in-flight broker read/preview.
         # Only the normal serialized handler mutates monitor/broker state.
         if self.path == '/api/terminal/conditions/stop' and self.headers.get('X-Replay-Token') == token:
@@ -269,6 +282,7 @@ if __name__ == '__main__':
             for command in sys.stdin:
                 if command.strip().lower() == 'stop':
                     break
+            backtests.close()
             condition_monitor.begin_shutdown()
             server.shutdown()
         threading.Thread(target=watch_launcher, daemon=True).start()
@@ -277,6 +291,7 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         pass
     finally:
+        backtests.close()
         condition_monitor.begin_shutdown()
         server.server_close()
         condition_monitor.close()

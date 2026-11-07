@@ -96,6 +96,21 @@ class Handler(server.Handler):
         return super().handle_api()
 
 
+if os.environ.get('TRADETRACE_TEST_BACKTEST')=='1':
+    from backtest import Backtests,Cancelled
+    def fake_history(source,lock,body,cancel,progress):
+        if body['commission']==999:
+            progress('Loading cancellable fixture',.1);cancel.wait(5)
+            if cancel.is_set():raise Cancelled('Backtest cancelled.')
+        if body['symbol']=='GBPUSD':raise ValueError('No historical Bid/Ask ticks available for fixture symbol.')
+        begin=body['start'];end=body['end'];histories={};gap=42 if body['slippage']==7 else 2
+        for frame,seconds in [('M1',60),('M5',300)]:
+            base=int(begin//seconds)*seconds
+            histories[frame]=[[stamp*1000,1.103,1.108,1.102,1.103,10] for stamp in range(base-60*seconds,int(end)+seconds,seconds)]
+        return dict(ticks=[[begin,1.103,1.1031],[begin+gap,1.105,1.1051],[begin+gap+2,1.107,1.1071]],bars=histories,spec=dict(point=.00001,trade_tick_size=.00001,volume_min=.01,volume_max=100,volume_step=.01,trade_stops_level=0,digits=5,expiration_mode=4),currency='USD',money_per_price_lot=100000,warnings=['Synthetic fixture history only.'])
+    server.backtests=Backtests(terminal,server.api_lock,fake_history)
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,required=True);args=parser.parse_args()
     app=server.AppServer(('127.0.0.1',args.port),Handler);server.condition_monitor.launch()
@@ -105,4 +120,4 @@ if __name__=='__main__':
         threading.Thread(target=stop_from_stdin,daemon=True).start()
     print(f'http://127.0.0.1:{args.port}',flush=True)
     try:app.serve_forever()
-    finally:app.server_close();server.condition_monitor.close()
+    finally:server.backtests.close();app.server_close();server.condition_monitor.close()
