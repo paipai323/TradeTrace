@@ -295,6 +295,11 @@ class Terminal:
         mt, account = self.connection(trading=True)
         symbol, side = str(body.get('symbol', '')), body.get('side')
         info, tick = mt.symbol_info(symbol), mt.symbol_info_tick(symbol)
+        strategy=((body.get('condition_setup') or {}).get('settings') or {}).get('strategy') or {}
+        if strategy.get('execution')=='SERVER':
+            positions,orders=mt.positions_get(symbol=symbol),mt.orders_get(symbol=symbol)
+            if positions is None or orders is None:raise EntryQualitySkipped('Strategy symbol exposure is unavailable. No order sent.')
+            if positions or orders:raise EntryQualitySkipped('Strategy symbol already has a position or pending order. No additional order sent.')
         if body.get('condition_breakout') and body.get('order_kind','MARKET')=='MARKET' and tick:check_breakout(body['condition_breakout'],body.get('side'),tick)
         if info is None or tick is None or side not in ('BUY', 'SELL'):
             raise ValueError('Select a valid symbol and side.')
@@ -518,6 +523,8 @@ class Terminal:
             if now - self.condition_attempts.get(key, -float('inf')) < 60:
                 raise ValueError('This condition setup attempted an entry in the last 60 seconds. Check MT5.')
             self.condition_attempts[key] = now
+        final_guard=body.get('_before_order_send')
+        if callable(final_guard):final_guard()
         result = self.bridge.mt.order_send(request)
         if result is None:
             raise ValueError('Execution outcome unknown. Check MT5 positions and history before placing another order.')

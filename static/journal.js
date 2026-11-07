@@ -125,7 +125,7 @@ function filteredTrades(){
   return journalModel.trades.filter(trade=>{
     const review=trade.review||{};
     if(filter==='reviewed'&&!review.reviewed||filter==='unreviewed'&&review.reviewed)return false;
-    if(search&&![trade.symbol,trade.side,trade.id,review.notes,review.lesson,...(review.tags||[])].join(' ').toLowerCase().includes(search))return false;
+    if(search&&![trade.symbol,trade.side,trade.id,trade.external_ea?.name,trade.magic,review.notes,review.lesson,...(review.tags||[])].join(' ').toLowerCase().includes(search))return false;
     return journalView!=='calendar'||journalDate(trade.end).slice(0,7)===journalMonth;
   });
 }
@@ -150,6 +150,7 @@ function renderJournal(){
   for(const trade of shown){
     const result=outcome(trade.net),button=element('button',undefined,'journal-row '+(journalPosition===trade.id?'active':''));
     let hasDraft=trade.has_draft;try{hasDraft=hasDraft||Boolean(localStorage.getItem(draftKey(journalModel.account,trade.id)));}catch(_){}
+    if(trade.external_ea)button.append(element('small','EA · '+trade.external_ea.name+' · magic '+trade.magic));
     button.append(element('strong',`${trade.symbol} · ${trade.side}`),element('span',money(trade.net,trade.currency),result.style),element('small',`${journalDate(trade.end)} · ${hasDraft?'Draft':trade.review?.reviewed?'Reviewed':'Needs review'}`));
     if(trade.review?.tags?.length)button.append(element('small',trade.review.tags.join(' · '),'setup-tags'));
     button.onclick=()=>openJournalTrade(trade.id);$('journal-trades').append(button);
@@ -188,7 +189,7 @@ async function openJournalTrade(position){
     renderConditionEntryCards($('journal-trade-condition-entries').querySelector('div'),entry.condition_entries||[]);$('journal-trade-condition-entries').hidden=!entry.condition_entries?.length;
     const trade=entry.trade,review=draft?draft.review:entry.review||{};
     $('journal-empty').hidden=true;$('journal-form').hidden=false;
-    $('journal-title').textContent=`${trade.symbol} / ${trade.side}`;
+    $('journal-title').textContent=`${trade.symbol} / ${trade.side}`+(trade.external_ea?' · '+trade.external_ea.name:'');
     $('journal-trade-details').textContent=`#${trade.id} · ${trade.volume} lots · ${journalDate(trade.end)} · Exit: ${trade.reason}`;
     $('journal-pnl').textContent=money(trade.net,trade.currency);$('journal-pnl').className=outcome(trade.net).style;
     $('journal-trade-levels').textContent=`Entry ${fmt(trade.entry)} → Exit ${fmt(trade.exit)} · SL ${trade.sl?fmt(trade.sl):'not saved'} · TP ${trade.tp?fmt(trade.tp):'not saved'}`;

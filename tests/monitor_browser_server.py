@@ -65,6 +65,45 @@ awake=KeepAwake(Path(saved_path).with_name('keep-awake.json') if saved_path else
 terminal=FakeTerminal();server.terminal=terminal;server.condition_monitor=ConditionMonitor(terminal,server.api_lock,interval=.1,storage_path=saved_path,keep_awake=awake,resume_policy=RestartPolicy(Path(saved_path).with_name('restart-resume.json') if saved_path else None))
 
 
+# Server strategy fixture uses the production engine against this fake terminal.
+import tempfile
+from server_strategy import ServerStrategies
+strategy_fixture=tempfile.TemporaryDirectory(prefix='tradetrace-server-strategy-')
+server.strategies=ServerStrategies(terminal,server.condition_monitor,Path(strategy_fixture.name)/'server-strategies.json')
+server.condition_monitor.strategies=server.strategies
+
+# Local synthetic native transport; never loads MT5 or sends broker orders.
+ea_fixture=None
+if os.environ.get('TRADETRACE_TEST_EA')=='1':
+    import tempfile
+    from ea_bridge import EABridge,ENGINE,atomic
+    ea_fixture=tempfile.TemporaryDirectory(prefix='tradetrace-ea-fixture-')
+    ea_root=Path(ea_fixture.name)
+    ea_context=dict(root=str(ea_root/'native'),account='123',server='Test-Demo',currency='USD',demo=True)
+    server.condition_monitor.ea_bridge=EABridge(terminal,ea_root/'index.json',locate=lambda:ea_context)
+    def ea_beat():
+        atomic(Path(ea_context['root'])/'heartbeat.json',dict(version=1,engine=ENGINE,account='123',server='Test-Demo',instance='fixture-native',strategy_version=1,utc=time.time(),orders_enabled=True,live_enabled=False,message='Synthetic MT5 EA connected'))
+    ea_beat()
+    from strategy_bridge import Strategies
+    server.native_strategies=Strategies(server.condition_monitor.ea_bridge,ea_root/'strategies.json')
+    server.strategies.native=server.native_strategies
+
+
+# Separate fake external-controller transport, never the real MT5 directory.
+from ea_bridge import EABridge,ENGINE,atomic
+from external_eas import ExternalEAs
+external_context=dict(root=str(Path(strategy_fixture.name)/'external-common'),data_path=str(Path(strategy_fixture.name)/'fake-mt5'),account='123',server='Test-Demo',currency='USD',demo=True)
+external_bridge=EABridge(terminal,Path(strategy_fixture.name)/'external-bridge.json',locate=lambda:external_context)
+server.external_eas=ExternalEAs(terminal,external_bridge,Path(strategy_fixture.name)/'external-library',locate=lambda:external_context)
+def external_beat():
+    atomic(Path(external_context['root'])/'heartbeat.json',dict(version=1,engine=ENGINE,account='123',server='Test-Demo',instance='external-fixture',utc=time.time(),orders_enabled=True,live_enabled=False,external_version=1,external_enabled=True,terminal_data_path=external_context['data_path']))
+def external_controller():
+    external_beat()
+    for rid,run in server.external_eas.runs.items():
+        phase='stopped' if (Path(run['root'])/(rid+'.stop.json')).exists() else 'attached'
+        atomic(Path(run['root'])/(rid+'.state.json'),dict(id=rid,account=run['account'],server=run['server'],instance='external-fixture',phase=phase,chart_id='134210853361192186',updated=time.time(),message='Synthetic managed chart '+phase))
+
+
 class Handler(server.Handler):
     def do_GET(self):
         if self.path=='/test/preview-started':return self.send({'started':terminal.preview_started.is_set()})
@@ -72,6 +111,7 @@ class Handler(server.Handler):
 
     def handle_api(self):
         if self.headers.get('X-Replay-Token')!=server.token:return super().handle_api()
+        if os.environ.get('TRADETRACE_TEST_EXTERNAL')=='1' and self.path.startswith('/api/external-eas/'):external_controller()
         basic={'/api/session':dict(connected=True,key_saved=False,account='123',server='Test-Demo',currency='USD',direct=False),
                '/api/connect-all':dict(account='123',server='Test-Demo',currency='USD',native={}),
                '/api/journal/overview':dict(accounts=[],account=None,trades=[],condition_entries=[]),'/api/history':dict(trades=[],skipped=0)}
@@ -79,6 +119,17 @@ class Handler(server.Handler):
             self.rfile.read(int(self.headers['Content-Length']));return self.send(basic[self.path])
         if self.path=='/api/test/feed':
             body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if ea_fixture:
+                if body.get('ea_offline'):
+                    (Path(ea_context['root'])/'heartbeat.json').unlink(missing_ok=True)
+                else:ea_beat()
+                if body.get('strategy_ack'):
+                    for rid in server.native_strategies.records:
+                        atomic(Path(ea_context['root'])/(rid+'.state.json'),dict(id=rid,instance='fixture-native',phase='stopped' if body.get('strategy_stopped') else 'running',attempts=0,started=int(time.time()*1000),updated=time.time(),message='Synthetic native strategy acknowledgement',events=[]))
+                if body.get('ea_ack'):
+                    bridge=server.condition_monitor.ea_bridge
+                    for rid in bridge.records:
+                        atomic(Path(ea_context['root'])/(rid+'.state.json'),dict(id=rid,instance='fixture-native',phase='stopped' if body.get('ea_stopped') else 'running',index=0,started=int(time.time()*1000),updated=time.time(),message='Synthetic native acknowledgement',events=[],observations=[],sent=False,attempted=False))
             if 'bars' in body:terminal.fixture_bars=body['bars']
             if 'quote_age' in body:terminal.quote_age=body['quote_age']
             if 'poll_gap' in body and server.condition_monitor.run:
@@ -103,6 +154,14 @@ if os.environ.get('TRADETRACE_TEST_BACKTEST')=='1':
             progress('Loading cancellable fixture',.1);cancel.wait(5)
             if cancel.is_set():raise Cancelled('Backtest cancelled.')
         if body['symbol']=='GBPUSD':raise ValueError('No historical Bid/Ask ticks available for fixture symbol.')
+        if body.get('kind')=='strategy':
+            from tests.test_strategy_backtest import dataset,START
+            data=dataset();delta=body['start']-START
+            data['ticks']=[[row[0]+delta,*row[1:]] for row in data['ticks']]
+            for frame,seconds in [('M1',60),('M5',300),('H1',3600)]:
+                offset=int(body['start']//seconds)*seconds-int(START//seconds)*seconds
+                data['bars'][frame]=[[row[0]+offset*1000,*row[1:]] for row in data['bars'][frame]]
+            return data
         begin=body['start'];end=body['end'];histories={};gap=42 if body['slippage']==7 else 2
         for frame,seconds in [('M1',60),('M5',300)]:
             base=int(begin//seconds)*seconds

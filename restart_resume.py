@@ -38,6 +38,7 @@ def configuration_hash(record):
 
 def checkpoint(run,record,now,handoff):
     seq=run['sequence']
+    if (run.get('settings',{}).get('strategy') or {}).get('execution')=='SERVER':return None
     if run['phase']!='running' or run.get('attempted') or run.get('sent') or run.get('review') or run.get('_submission_intent') or run['_cancel'].is_set() or not seq.rows:return None
     if seq.done and not run.get('retest_confirmation'):return None
     if not finite(run.get('last_observed_at')) or not finite(run.get('last_quote_time')) or not 0<=now-run['last_observed_at']<=MAX_RESTART_GAP or not 0<=now-run['last_quote_time']<=MAX_RESTART_GAP:return None

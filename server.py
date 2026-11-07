@@ -14,6 +14,10 @@ from urllib.parse import urlparse
 from core import Bridge, running_terminals
 from terminal import Terminal
 from backtest import Backtests
+from ea_bridge import EABridge
+from strategy_bridge import Strategies
+from server_strategy import ServerStrategies
+from external_eas import ExternalEAs
 from condition_monitor import ConditionMonitor
 from keep_awake import KeepAwake
 from restart_resume import RestartPolicy
@@ -24,12 +28,16 @@ terminal = Terminal(bridge)
 token = secrets.token_urlsafe(32)
 api_lock = threading.RLock()
 backtests = Backtests(terminal,api_lock)
-condition_monitor = ConditionMonitor(terminal, api_lock, storage_path=Path(__file__).parent / '.local' / 'condition-setups.json',keep_awake=KeepAwake(Path(__file__).parent / '.local' / 'keep-awake.json'),resume_policy=RestartPolicy(Path(__file__).parent / '.local' / 'restart-resume.json'))
+condition_monitor = ConditionMonitor(terminal, api_lock, storage_path=Path(__file__).parent / '.local' / 'condition-setups.json',keep_awake=KeepAwake(Path(__file__).parent / '.local' / 'keep-awake.json'),resume_policy=RestartPolicy(Path(__file__).parent / '.local' / 'restart-resume.json'),ea_bridge=EABridge(terminal,Path(__file__).parent / '.local' / 'ea-bridge.json'))
+native_strategies=Strategies(condition_monitor.ea_bridge,Path(__file__).parent/'.local'/'ea-strategies.json')
+strategies=ServerStrategies(terminal,condition_monitor,Path(__file__).parent/'.local'/'server-strategies.json',native=native_strategies)
+condition_monitor.strategies=strategies
+external_eas=ExternalEAs(terminal,condition_monitor.ea_bridge,Path(__file__).parent/'.local'/'external-eas')
 VERSION = '1.18.0'
 APP_ID = 'local-mt5-replay'
 APP_ROOT = Path(__file__).resolve().parent
 BUILD = hashlib.sha256(b''.join((APP_ROOT / f).read_bytes() for f in
-    ['backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
+    ['external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
 
 
 def health():
@@ -69,12 +77,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({'error': 'Invalid host'}, 403)
         if urlparse(self.path).path == '/health':
             return self.send(health())
+        if urlparse(self.path).path == '/tradetrace-ea.zip':
+            package=ROOT/'tradetrace-ea.zip'
+            if not package.is_file():return self.send({'error':'EA package is unavailable.'},404)
+            raw=package.read_bytes();self.send_response(200)
+            self.send_header('Content-Type','application/zip')
+            self.send_header('Content-Disposition','attachment; filename="tradetrace-ea.zip"')
+            self.send_header('Content-Length',str(len(raw)))
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.end_headers();self.wfile.write(raw);return
         routes = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
         routes['/connection.js'] = ('connection.js', 'text/javascript')
         routes['/favicon.svg'] = ('favicon.svg', 'image/svg+xml')
         routes['/journal.js'] = ('journal.js', 'text/javascript')
         routes['/journal.css'] = ('journal.css', 'text/css')
         routes['/terminal-conditions.js'] = ('terminal-conditions.js', 'text/javascript')
+        routes['/external-eas.js'] = ('external-eas.js', 'text/javascript')
+        routes['/terminal-strategy.js'] = ('terminal-strategy.js', 'text/javascript')
         routes['/terminal.js'] = ('terminal.js', 'text/javascript')
         routes['/terminal.css'] = ('terminal.css', 'text/css')
         routes['/terminal-analysis.js'] = ('terminal-analysis.js', 'text/javascript')
@@ -106,6 +126,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(method(body))
             except (ValueError,TypeError,KeyError) as error:self.send({'error':str(error)},400)
             return
+        if self.path == '/api/terminal/strategy/stop' and self.headers.get('X-Replay-Token') == token:
+            try:
+                length=int(self.headers.get('Content-Length',0))
+                if not 0<length<32768:raise ValueError('Invalid strategy stop length.')
+                body=json.loads(self.rfile.read(length))
+                if not isinstance(body,dict):raise ValueError('Invalid strategy Stop request.')
+                strategies.signal_stop(body)
+                with api_lock:self.send(strategies.stop(body))
+            except (ValueError,TypeError) as error:self.send({'error':str(error)},400)
+            return
         # Record Stop intent before waiting for an in-flight broker read/preview.
         # Only the normal serialized handler mutates monitor/broker state.
         if self.path == '/api/terminal/conditions/stop' and self.headers.get('X-Replay-Token') == token:
@@ -128,11 +158,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({'error': 'Unauthorized'}, 403)
         try:
             length = int(self.headers.get('Content-Length', 0))
-            limit = 5 * 1024 * 1024 if self.path == '/api/journal/attach' else 128 * 1024
+            limit = 15 * 1024 * 1024 if self.path in ('/api/external-eas/import','/api/external-eas/preset') else 5 * 1024 * 1024 if self.path == '/api/journal/attach' else 128 * 1024
             if not 0 < length < limit:
                 raise ValueError('Invalid request length')
             body = json.loads(self.rfile.read(length))
-            if self.path == '/api/terminal/conditions/start':
+            if self.path.startswith('/api/external-eas/'):
+                if not isinstance(body,dict):raise ValueError('Invalid EA manager request.')
+                action=self.path.rsplit('/',1)[1]
+                method={'status':lambda body:external_eas.status(),'import':external_eas.import_file,'install':external_eas.install,'preset':external_eas.preset,'start':external_eas.start,'stop':external_eas.stop,'exposure':external_eas.exposure,'sync':external_eas.sync}.get(action)
+                if not method:raise ValueError('Unknown EA manager action.')
+                result=method(body)
+            elif self.path == '/api/terminal/strategy/status':
+                result = strategies.status()
+            elif self.path == '/api/terminal/strategy/start':
+                result = strategies.start(body)
+            elif self.path == '/api/terminal/strategy/stop':
+                result = strategies.stop(body)
+            elif self.path == '/api/terminal/conditions/start':
                 result = condition_monitor.start(body)
             elif self.path == '/api/terminal/restart-resume':
                 result = condition_monitor.configure_restart_resume(body)

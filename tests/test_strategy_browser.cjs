@@ -1,0 +1,27 @@
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),{spawn}=require('node:child_process'),playwright=require('playwright');
+const root=path.resolve(__dirname,'..'),port=18902,url=`http://127.0.0.1:${port}`;
+const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_server.py','--port',String(port)],{cwd:root,env:{...process.env},windowsHide:true,stdio:['ignore','pipe','pipe']});let browser;
+(async()=>{
+ await new Promise((resolve,reject)=>{server.stdout.on('data',s=>{if(s.toString().includes('http://'))resolve();});server.stderr.on('data',s=>process.stderr.write(s));server.on('error',reject);setTimeout(()=>reject(Error('Fixture startup timeout')),15000).unref();});
+ const executablePath=['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(p=>fs.existsSync(p));
+ browser=await playwright.chromium.launch({headless:true,executablePath,args:['--disable-gpu']});const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage(),errors=[],requests=[];
+ page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().endsWith('/api/terminal/strategy/start'))requests.push(r.postDataJSON());});
+ await page.goto(url);await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
+ const token=await page.locator('meta[name=replay-token]').getAttribute('content');
+ const post=async(route,body={})=>{const response=await context.request.post(url+'/api/'+route,{headers:{'X-Replay-Token':token},data:body});assert.equal(response.status(),200,await response.text());return response.json();};
+ await post('test/feed');await page.locator('#terminal-strategy-open').click();await page.waitForFunction(()=>!document.getElementById('terminal-strategy-start').disabled);
+ assert.equal(await page.locator('#terminal-setup-builder').isVisible(),false);assert.equal(await page.locator('#terminal-strategy-dialog .terminal-condition-row').count(),0);
+ for(const [key,value] of Object.entries({entry:'RETEST',direction:'TREND',timeframe:'M15',trend_timeframe:'H1',risk:'0.5',rr:'2',expiry:'30',action:'ALERT'}))assert.equal(await page.locator('#terminal-strategy-'+key).inputValue(),value,key);
+ await page.locator('#terminal-strategy-start').click();assert.equal(requests.length,1);assert.equal(requests[0].rows,undefined);assert.equal(requests[0].config.direction,'TREND');
+ let status=await post('terminal/strategy/status');assert.equal(status.items.length,1);assert.equal(status.items[0].state.phase,'running');assert.equal(status.connection.executor,'PYTHON');assert.equal(status.items[0].executor,'PYTHON');
+ await page.waitForFunction(()=>document.getElementById('terminal-strategy-runs').textContent.includes('TradeTrace server'));assert.match(await page.locator('#terminal-strategy-connection').textContent(),/No EA required/);assert.equal(await page.locator('#terminal-strategy-dialog a[download]').count(),0);
+ await page.locator('#terminal-strategy-runs button').filter({hasText:'Stop strategy'}).click();status=await post('terminal/strategy/status');assert.equal(status.items[0].state.phase,'stopped');
+ await post('test/feed');await page.waitForFunction(()=>document.getElementById('terminal-strategy-runs').textContent.includes('stopped'));
+ await page.locator('#terminal-strategy-dialog').screenshot({path:path.join(root,'work/strategy-desktop.png')});
+ let feed=await post('test/feed');assert.equal(feed.sent,0);assert.equal(feed.previews,0);assert.equal(feed.state.runs.length,0,'strategy control never creates Python condition runners');
+ await page.keyboard.press('Escape');assert.equal(await page.locator('#terminal-strategy-dialog').isVisible(),false);
+ await page.reload();await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));await post('test/feed');await page.locator('#terminal-strategy-open').click();
+ await page.waitForFunction(()=>document.getElementById('terminal-strategy-runs').textContent.includes('stopped'));assert.equal(requests.length,1,'refresh must never Start or rearm');
+ await page.setViewportSize({width:390,height:844});assert.ok(await page.locator('#terminal-strategy-dialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1));await page.locator('#terminal-strategy-dialog').screenshot({path:path.join(root,'work/strategy-mobile.png')});
+ assert.deepEqual(errors,[]);console.log('Strategy browser passed: server-owned condition-free window, no EA or heartbeat, chosen defaults, explicit Start/Stop, refresh without rearm, alert-only safety and mobile layout.');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await browser?.close();server.kill();});

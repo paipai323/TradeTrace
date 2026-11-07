@@ -27,6 +27,11 @@ def validate_request(body):
     if not isinstance(body.get('simulate_trade'),bool):raise ValueError('Choose conditions-only or a simulated trade.')
     if not isinstance(body.get('symbol'),str) or not 0<len(body['symbol'])<=128:raise ValueError('Choose a broker symbol.')
     if not isinstance(body.get('repeat',False),bool) or body.get('equity_mode','fixed') not in ('fixed','compound'):raise ValueError('Choose single/repeated testing and fixed/compounding equity.')
+    if body.get('kind')=='strategy':
+        from strategy_bridge import validate_strategy
+        validate_strategy(dict(symbol=body['symbol'],request_id='historical-strategy',expected_account=str(body.get('expected_account','')),expected_server=body.get('expected_server'),config=body.get('strategy_config')))
+        body={**body,'rows':[],'settings':{}}
+    elif body.get('kind') not in (None,'setup'):raise ValueError('Unsupported backtest type.')
     validate(body.get('rows'))
     if not isinstance(body.get('settings'),dict):raise ValueError('Setup settings are missing.')
     return copy.deepcopy(body)
@@ -38,6 +43,12 @@ class SimMT:
     def __init__(self,owner):self.owner=owner
     def symbol_info(self,symbol):return self.owner.info
     def symbol_info_tick(self,symbol):return Row(time=self.owner.quote[0],bid=self.owner.quote[1],ask=self.owner.quote[2])
+    def positions_get(self,symbol=None):
+        trade=self.owner.trade
+        return [Row(symbol=self.owner.body['symbol'])] if trade and trade['state']=='open' and symbol in (None,self.owner.body['symbol']) else []
+    def orders_get(self,symbol=None):
+        trade=self.owner.trade
+        return [Row(symbol=self.owner.body['symbol'])] if trade and trade['state']=='pending' and symbol in (None,self.owner.body['symbol']) else []
     def order_calc_profit(self,kind,symbol,volume,entry,exit):return (1 if kind==0 else -1)*(exit-entry)*volume*self.owner.factor
 
 class SimTerminal(Terminal):
@@ -57,7 +68,7 @@ class SimTerminal(Terminal):
         if at<len(self.tick_times) and self.tick_times[at]<expected+SECONDS[tf] and (not closed or closed[-1][0]/1000!=expected):raise ValueError('Missing '+tf+' closed candle despite historical tick coverage.')
         # A synthetic forming row is never consumed as a closed candle.
         forming=[math.floor(self.now/SECONDS[tf])*SECONDS[tf]*1000,*([self.quote[1]]*4),0]
-        return dict(account='1',server=self.account.server,demo=True,trading_allowed=True,bid=self.quote[1],ask=self.quote[2],quote_time=self.quote[0],bars=closed+[forming],equity=self.account.equity,currency=self.account.currency,point=self.info.point,tick_size=self.info.trade_tick_size,volume_min=self.info.volume_min,volume_step=self.info.volume_step,volume_max=self.info.volume_max)
+        return dict(positions=[dict(symbol=row.symbol) for row in self.mt.positions_get()],orders=[dict(symbol=row.symbol) for row in self.mt.orders_get()],account='1',server=self.account.server,demo=True,trading_allowed=True,bid=self.quote[1],ask=self.quote[2],quote_time=self.quote[0],bars=closed+[forming],equity=self.account.equity,currency=self.account.currency,point=self.info.point,tick_size=self.info.trade_tick_size,volume_min=self.info.volume_min,volume_step=self.info.volume_step,volume_max=self.info.volume_max)
     def preview(self,body):
         # Reuse local order/risk/quality validation, with broker checks disabled.
         # self.connection() returns only SimMT, which has no trading methods.
@@ -257,6 +268,10 @@ def load_history(terminal,lock,body,cancel,progress):
         if (str(active.login),active.server)!=identity:raise ValueError('MT5 account changed during history loading.')
     frames={'M1','M5'}|{row['timeframe'] for row in body['rows'] if row['mode']=='CANDLE'}
     history_settings=[]
+    strategy=body.get('strategy_config') if body.get('kind')=='strategy' else None
+    if strategy:
+        frames.add(strategy['timeframe'])
+        if strategy['direction']=='TREND':frames.add(strategy['trend_timeframe'])
     plan=body['settings'].get('autoPlan') or {};guard=body['settings'].get('invalidation') or {}
     if body['simulate_trade'] and plan.get('enabled'):history_settings.append(plan)
     if guard.get('enabled') and guard.get('source')=='SWING':history_settings.append(guard)
@@ -274,6 +289,7 @@ def load_history(terminal,lock,body,cancel,progress):
         if any(not all(math.isfinite(value) and value>0 for value in row[:5]) or row[2]<max(row[1],row[4]) or row[3]>min(row[1],row[4]) for row in rows) or any(a[0]>=b[0] for a,b in zip(rows,rows[1:])):raise ValueError('Invalid or unsorted '+tf+' candle history.')
         warm=sum(row[0]/1000+SECONDS[tf]<=body['start'] for row in rows)
         required=max([2]+[2*int(row['sensitivity'])+3 for row in body['rows'] if row['rule'] in STRUCTURE and row['timeframe']==tf])
+        if strategy and tf in (strategy['timeframe'],strategy['trend_timeframe']):required=max(required,2*int(strategy['sensitivity'])+3)
         for settings in history_settings:
             if settings.get('enabled') and settings.get('timeframe')==tf:required=max(required,2*int(settings.get('sensitivity',2))+3)
         if warm<required:raise ValueError('Insufficient '+tf+' pre-start candles to initialize this setup.')
@@ -329,7 +345,10 @@ class Backtests:
             with self.lock:job.update(stage=stage,progress=round(fraction*100),state='running' if stage=='Simulating' else 'loading')
         try:
             dataset=self.loader(self.terminal,self.api_lock,body,job['cancel'],progress)
-            result=simulate(dataset,body,job['cancel'],progress)
+            if body.get('kind')=='strategy':
+                from strategy_backtest import simulate_strategy
+                result=simulate_strategy(dataset,body,job['cancel'],progress)
+            else:result=simulate(dataset,body,job['cancel'],progress)
             if job['cancel'].is_set():raise Cancelled('Backtest cancelled.')
             with self.lock:job.update(state='done',stage='Complete',progress=100,result=result)
         except Exception as error:

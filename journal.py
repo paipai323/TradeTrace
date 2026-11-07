@@ -92,6 +92,11 @@ class Journal:
             if select_account:con.execute("INSERT INTO settings VALUES ('last_account',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (account,))
             for trade in trades:
                 snapshot = dict(trade, currency=currency)
+                previous=con.execute('SELECT snapshot FROM trades WHERE account=? AND position=?',(account,str(trade['id']))).fetchone()
+                if previous and 'external_ea' not in snapshot:
+                    old=json.loads(previous['snapshot'])
+                    if old.get('external_ea') and old.get('magic')==snapshot.get('magic') and old.get('symbol')==snapshot.get('symbol'):snapshot['external_ea']=old['external_ea']
+
                 if trade.get('entry_order'):
                     con.execute('UPDATE condition_entries SET position=? WHERE account=? AND order_ticket=?',
                                 (str(trade['id']), account, str(trade['entry_order'])))

@@ -411,7 +411,9 @@ class ConditionRun:
         self._event('Order attempt','One automatic submission. Check MT5 for final status.')
         run['sent']=True
         if getattr(self,'before_send',None):self.before_send(self)
-        sent=self.terminal.submit({'preview':result['preview']});run['result']=sent
+        submission={'preview':result['preview']}
+        if callable(getattr(self,'final_before_send',None)):submission['_before_order_send']=self.final_before_send
+        sent=self.terminal.submit(submission);run['result']=sent
         self._finish(f'Finished · broker {sent["retcode"]}: {sent["comment"]}. Order {sent["order"]}, deal {sent["deal"]}. '+sent.get('journal_warning','Setup saved to journal.' if sent.get('journal_recorded') else '')+' No automatic retry.')
 
     def record_submission(self,body,result=None,error=None):
@@ -427,8 +429,8 @@ class ConditionRun:
 class ConditionMonitor:
     """Registry of independent runners; all broker work shares one API lock."""
     ACTIVE=('running','paused','resuming','review','finishing')
-    def __init__(self,terminal,lock,clock=time.time,interval=2,storage_path=None,keep_awake=None,resume_policy=None):
-        self.terminal=terminal;self.lock=lock;self.clock=clock;self.interval=interval
+    def __init__(self,terminal,lock,clock=time.time,interval=2,storage_path=None,keep_awake=None,resume_policy=None,ea_bridge=None):
+        self.terminal=terminal;self.lock=lock;self.clock=clock;self.interval=interval;self.ea_bridge=ea_bridge
         self.runners={};self.estimates={};self.requests={};self.latest=None;self.generation=0;self.registry_id=secrets.token_hex(16);self.snapshot_revision=0
         self.shutdown=threading.Event();self.thread=None;self._closing=False;self.storage_warning='';self._store_signature=None;self._store_load_blocked=False;self._journal_sync_at=-float('inf');self.journal_sync=None
         self.keep_awake=keep_awake;self.resume_policy=resume_policy or RestartPolicy();self.resume_warning=''
@@ -452,7 +454,7 @@ class ConditionMonitor:
             if self.keep_awake:self.keep_awake.close()
 
     def _sync_keep_awake(self):
-        if self.keep_awake:return self.keep_awake.update(0 if self._closing else sum(runner.run['phase'] in self.ACTIVE for runner in self.runners.values()))
+        if self.keep_awake:return self.keep_awake.update(0 if self._closing else sum(runner.run['phase'] in self.ACTIVE for runner in self.runners.values())+(self.strategies.active_count() if getattr(self,'strategies',None) else 0))
         return dict(enabled=False,requested=False,needed=0,state='unavailable',power_source='unknown',message='Keep-awake protection not configured.')
 
     def configure_keep_awake(self,body):
@@ -465,6 +467,7 @@ class ConditionMonitor:
             if self._closing:return
             try:self._persist(strict=True,records=self._records(for_restart=True))
             except Exception:pass # No durable handoff means no automatic resume.
+            if callable(getattr(getattr(self,'strategies',None),'close',None)):self.strategies.close()
             self._closing=True;self.signal_stop({'all':True})
             if self.keep_awake:self.keep_awake.close()
 
@@ -478,7 +481,7 @@ class ConditionMonitor:
         for key,runner in (self.runners if runners is None else runners).items():
             if key==exclude:continue
             run=runner.run
-            if run.get('_dismissed'):continue
+            if run.get('_dismissed') or run.get('executor')=='EA' or run.get('settings',{}).get('executor')=='EA':continue
             uncertain=bool(run.get('_submission_intent') or run.get('sent') and not run.get('result'))
             historical=completed_history(run)
             eligible=historical or run['phase'] in self.ACTIVE or run['phase']=='saved' or run['phase']=='stopped' and ((run.get('interruption') or {}).get('enabled') or run.get('_preserve_for_restart')) or uncertain
@@ -533,6 +536,7 @@ class ConditionMonitor:
             try:
                 if not isinstance(record,dict):raise ValueError('Invalid record.')
                 rid=record['id'];settings=copy.deepcopy(record['settings']);ticket=settings['ticket']
+                if settings.get('executor')=='EA' and not record.get('history'):continue
                 if not isinstance(rid,str) or len(rid)!=32 or any(char not in '0123456789abcdef' for char in rid) or rid in self.runners:raise ValueError('Invalid saved identifier.')
                 if settings.get('action') not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO') or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Invalid saved execution settings.')
                 if not all(isinstance(record.get(key),str) and record[key] for key in ('account','server','symbol')):raise ValueError('Missing saved account or symbol.')
@@ -625,14 +629,45 @@ class ConditionMonitor:
             if runner.run.get('_prepared_preview'):self.terminal.previews.pop(runner.run['_prepared_preview'],None)
             raise
 
+    def _sync_ea(self):
+        if not self.ea_bridge:return
+        try:
+            self.ea_bridge.status_error=''
+            for state in self.ea_bridge.rows():
+                rid=state['id'];old=self.runners.get(rid)
+                if old:
+                    for key in ('trade_outcome','outcome_error','_outcome_probe_at'):
+                        if key in old.run:state[key]=old.run[key]
+                sequence=Sequence(state['rows'],float(state['settings']['timeout'])*60,float(state['settings']['gap']))
+                sequence.index=state.pop('_ea_index');sequence.done=sequence.index==len(sequence.rows);sequence.structure_state=state.pop('_ea_structure')
+                state.update(sequence=sequence,_cancel=threading.Event())
+                runner=old or ConditionRun(self.terminal,self.lock,self.clock,self.interval);runner.run=state;self.runners[rid]=runner
+                if self.latest is None:self.latest=rid
+        except Exception as error:self.ea_bridge.status_error='EA mirror unavailable; native monitoring may continue: '+str(error)
+
     def status(self,body=None):
+        self._sync_ea()
         body=body or {};selected=body.get('id',self.latest)
         runs=[runner.status()['run'] for runner in self.runners.values()]
         self.snapshot_revision+=1
-        return dict(run=next((run for run in runs if run['id']==selected),None),runs=runs,registry_id=self.registry_id,snapshot_revision=self.snapshot_revision,storage_warning=self.storage_warning,health=dict(checked_at=int(self.clock()*1000),restart_candidates=sum(checkpoint(self.runners[record['id']].run,record,self.clock(),'readiness') is not None for record in self._records() if self.runners[record['id']].run['phase']=='running')),journal_sync=copy.deepcopy(self.journal_sync),keep_awake=self._sync_keep_awake(),restart_resume=dict(enabled=self.resume_policy.enabled,max_gap_seconds=MAX_RESTART_GAP,checking=sum(runner.run['phase']=='resuming' for runner in self.runners.values()),error=self.resume_policy.error or self.resume_warning))
+        return dict(run=next((run for run in runs if run['id']==selected),None),runs=runs,registry_id=self.registry_id,snapshot_revision=self.snapshot_revision,storage_warning=self.storage_warning,health=dict(checked_at=int(self.clock()*1000),restart_candidates=sum(checkpoint(self.runners[record['id']].run,record,self.clock(),'readiness') is not None for record in self._records() if self.runners[record['id']].run['phase']=='running')),journal_sync=copy.deepcopy(self.journal_sync),ea=self.ea_bridge.status() if self.ea_bridge else dict(connected=False,message='EA bridge not configured'),keep_awake=self._sync_keep_awake(),restart_resume=dict(enabled=self.resume_policy.enabled,max_gap_seconds=MAX_RESTART_GAP,checking=sum(runner.run['phase']=='resuming' for runner in self.runners.values()),error=self.resume_policy.error or self.resume_warning))
 
     def start(self,body):
         if self.shutdown.is_set():raise ValueError('The server is shutting down. No new setup was started.')
+        self._sync_ea()
+        executor=body.get('executor',(body.get('settings') or {}).get('executor','PYTHON'))
+        if executor not in ('PYTHON','EA'):raise ValueError('Choose Python or EA execution.')
+        settings_executor=(body.get('settings') or {}).get('executor',executor)
+        if settings_executor!=executor:raise ValueError('Execution owner mismatch.')
+        replacement=self.runners.get(body.get('replace_id') if body.get('multiple') else self.latest)
+        if replacement and replacement.run.get('executor')=='EA' and replacement.run.get('sent') and not replacement.run.get('result'):raise ValueError('EA order outcome is unconfirmed. Check MT5 before creating an independent setup.')
+        if replacement and replacement.run.get('executor')=='EA' and replacement.run['phase'] in self.ACTIVE:raise ValueError('Stop the EA setup and wait for native acknowledgement before applying another Start.')
+        if executor=='EA':
+            if not self.ea_bridge:raise ValueError('EA bridge not configured. Restart TradeTrace to install it.')
+            if replacement and replacement.run['phase'] in self.ACTIVE:raise ValueError('Stop the selected Python setup before switching it to EA execution.')
+            if replacement and replacement.run.get('sent') and not replacement.run.get('result'):raise ValueError('Prior order outcome is unconfirmed. Check MT5 before creating a fresh independent setup.')
+            if sum(runner.run['phase'] in self.ACTIVE for runner in self.runners.values())>=20 and not any(runner.run.get('request_id')==body.get('request_id') for runner in self.runners.values()):raise ValueError('Up to 20 armed setups across execution owners.')
+            rid=self.ea_bridge.start(body);self._sync_ea();self.latest=rid;return self.status({'id':rid})
         request_id=body.get('request_id')
         fingerprint=hashlib.sha256(json.dumps(body,sort_keys=True,allow_nan=False).encode()).hexdigest()
         if isinstance(request_id,str) and request_id in self.requests:
@@ -687,6 +722,9 @@ class ConditionMonitor:
     def stop(self,body=None,*,persist=True):
         body=body or {}
         for runner in self._targets(body):
+            if runner.run.get('executor')=='EA':
+                if not self._closing:self.ea_bridge.stop(runner.run['id'])
+                continue
             if completed_history(runner.run):continue
             runner.run['_dismissed']=True;runner.stop({key:value for key,value in body.items() if key!='id'})
         if persist:self._persist()
@@ -696,6 +734,9 @@ class ConditionMonitor:
         # Iteration snapshot permits cancellation intent outside the API lock.
         # An omitted id is also used by shutdown and must cancel every runner.
         for runner in list(self.runners.values()):
+            if runner.run.get('executor')=='EA':
+                if not self.shutdown.is_set() and (body.get('all') or not body.get('id') or runner.run['id']==body['id']):self.ea_bridge.stop(runner.run['id'])
+                continue
             if body.get('all') or not body.get('id') or runner.run['id']==body['id']:runner.signal_stop({})
 
     def _stop_linked(self,winner,uncertain=False):
@@ -712,7 +753,10 @@ class ConditionMonitor:
         finally:self._sync_keep_awake()
 
     def _tick(self):
+        if callable(getattr(getattr(self,'strategies',None),'tick',None)):self.strategies.tick()
+        self._sync_ea()
         for runner in list(self.runners.values()):
+            if runner.run.get('executor')=='EA':continue
             if runner.run['phase']=='resuming':self._try_resume(runner);continue
             if runner.run['phase'] not in self.ACTIVE:continue
             try:runner.tick()
@@ -742,6 +786,7 @@ class ConditionMonitor:
     def recovery(self,body):
         runner=self.runners.get(body.get('id'))
         if not runner:raise ValueError('Choose an existing monitor.')
+        if runner.run.get('executor')=='EA':raise ValueError('Check the EA in MT5; Python cannot recover a native setup.')
         runner.recovery();return self.status({'id':runner.run['id']})
 
     def _review_runner(self,body):

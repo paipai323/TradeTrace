@@ -1,0 +1,27 @@
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),{spawn}=require('node:child_process'),playwright=require('playwright');
+const root=path.resolve(__dirname,'..'),port=18903,url=`http://127.0.0.1:${port}`;
+const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_server.py','--port',String(port)],{cwd:root,env:{...process.env,TRADETRACE_TEST_EXTERNAL:'1'},windowsHide:true,stdio:['ignore','pipe','pipe']});let browser;
+(async()=>{
+ await new Promise((resolve,reject)=>{server.stdout.on('data',s=>{if(s.toString().includes('http://'))resolve();});server.stderr.on('data',s=>process.stderr.write(s));server.on('error',reject);setTimeout(()=>reject(Error('Fixture startup timeout')),15000).unref();});
+ const executablePath=['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(p=>fs.existsSync(p));
+ browser=await playwright.chromium.launch({headless:true,executablePath,args:['--disable-gpu']});const context=await browser.newContext({viewport:{width:1440,height:1100}}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await context.addInitScript(()=>localStorage.setItem('tradetrace.last-view','terminal'));await page.goto(url);await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
+ const token=await page.locator('meta[name=replay-token]').getAttribute('content');
+ const post=async(route,body={})=>{const response=await context.request.post(url+'/api/'+route,{headers:{'X-Replay-Token':token},data:body});assert.equal(response.status(),200,await response.text());return response.json();};
+ await page.locator('#terminal-external-open').click();await page.locator('#external-eas-file').setInputFiles({name:'Example.ex5',mimeType:'application/octet-stream',buffer:Buffer.concat([Buffer.from('EX5'),Buffer.alloc(50)])});await page.locator('#external-eas-import').click();
+ await page.locator('#external-eas-library strong').filter({hasText:'Example.ex5'}).waitFor();let status=await post('external-eas/status');const item=status.items[0];assert.equal(status.runs.length,0);
+ await page.locator('#external-eas-library button').filter({hasText:'Copy to MT5'}).click();await page.waitForFunction(()=>document.getElementById('external-eas-library').textContent.includes('TradeTraceImported'));
+ assert.equal((await post('external-eas/status')).runs.length,0,'import/copy cannot run an EA');
+ const template=`<chart>\n<expert>\nname=Example\npath=Experts\\TradeTraceImported\\${item.id}\\Example.ex5\n<inputs>\nMagic=987654\n</inputs>\n</expert>\n</chart>`;
+ await page.locator('#external-eas-library input[type=file]').setInputFiles({name:'Preset.tpl',mimeType:'application/octet-stream',buffer:Buffer.from('\ufeff'+template,'utf16le')});await page.locator('#external-eas-library button').filter({hasText:'Register preset'}).click();
+ await page.waitForFunction(()=>document.querySelector('#external-eas-library select').options.length===1);await page.locator('#external-eas-library input[placeholder]').fill('987654');
+ await page.locator('#external-eas-library button').filter({hasText:'Start EA',exact:true}).click();await page.waitForFunction(()=>document.getElementById('external-eas-runs').textContent.includes('Synthetic managed chart attached'));
+ status=await post('external-eas/status');assert.equal(status.runs.length,1);assert.equal(status.runs[0].state.chart_id,'134210853361192186');
+ await page.locator('#external-eas-runs button').filter({hasText:'Restart EA'}).click();await page.waitForFunction(()=>document.querySelectorAll('#external-eas-runs article').length===2);await page.waitForFunction(()=>document.getElementById('external-eas-runs').textContent.includes('attached'));
+ status=await post('external-eas/status');assert.equal(status.runs.filter(r=>r.state.phase==='attached').length,1,'restart must wait for prior close acknowledgement');assert.equal(status.runs.filter(r=>r.state.phase==='stopped').length,1);
+ await page.locator('#external-eas-runs button').filter({hasText:'Stop EA',exact:true}).click();await page.waitForFunction(()=>!document.getElementById('external-eas-runs').textContent.includes('attached'));
+ await page.locator('#external-eas-dialog').screenshot({path:path.join(root,'work/external-manager-desktop.png')});
+ await page.keyboard.press('Escape');await page.locator('#terminal-external-open').click();assert.equal((await post('external-eas/status')).runs.length,2,'reopening must not start a run');
+ await page.setViewportSize({width:390,height:844});assert.ok(await page.locator('#external-eas-dialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1));await page.locator('#external-eas-dialog').screenshot({path:path.join(root,'work/external-manager-mobile.png')});
+ const feed=await post('test/feed');assert.equal(feed.sent,0);assert.equal(feed.previews,0);assert.deepEqual(errors,[]);console.log('External EA browser passed: import/copy without execution, preset registration, Start, Stop acknowledgement, ordered Restart, exact chart ID, no auto-start on reopen, mobile; fake controller only.');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await browser?.close();server.kill();});

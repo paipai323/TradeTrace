@@ -11,6 +11,7 @@
   let loading=false, connecting=false, running=false, revision=0, ticketRevision=0, preview=null, submitting=false, reviewing=false, tool='cursor', pending=null, lastChartKey='', expiryTimer;
   let state={watch:[],drawings:{},alerts:[],views:{}};
   let chartReviewId='',chartReviewLines=[],chartReviewLineKey='',chartReviewFit=false,chartReviewOpening=false;
+  let eaState=null;
   let draftTemplateSource=null;
   let conditionDrag=null;
   let orderDrag=null,editingPosition=null,editingOrder=null,draftPriceLines=[],draftSymbol='';
@@ -722,7 +723,7 @@
   const conditionStorage=()=>`tradetrace.conditions.v1:${scope}:${el('symbol').value}`;
   function detachConditions(message){serverStateKey='' ;if(serverMonitorActive()){conditionMessage(`${serverMonitor.symbol} · server monitoring continues. Reconnecting the display does not stop it.`);return;}conditionRun=null;if(conditionApplied?.state==='running')conditionApplied.state='stopped';if(el('condition-status'))conditionMessage(conditionFinished||message);renderConditionProgress();}
   function conditionRows(){return [...el('condition-list').children].map(row=>({id:row.dataset.conditionId,visible:row.dataset.visible!=='false',...Object.fromEntries([...row.querySelectorAll('[data-field]')].map(input=>[input.dataset.field,['level','low','high','sensitivity'].includes(input.dataset.field)?Number(input.value):input.value]))}));}
-  function saveConditions(){recordConditionUndo();try{localStorage.setItem(conditionStorage(),JSON.stringify({draftSide:el('side').value,templateSource:draftTemplateSource,rows:conditionRows(),sizing:el('condition-sizing').value,autoPlan:readAutoPlan(),invalidation:readInvalidation(),entryQuality:readEntryQuality(),monitoring:readMonitorSettings(),timeout:el('condition-timeout').value,gap:el('condition-gap').value,finished:conditionFinished,lastResult:conditionLastResult,applied:conditionApplied?.state==='finished'?conditionApplied:null,showLevels:el('condition-show-levels').checked,showZones:el('condition-show-zones').checked}));}catch(_){conditionMessage('Cannot save condition draft locally.');}updateConditionSummaries();primitive?.update();}
+  function saveConditions(){recordConditionUndo();try{localStorage.setItem(conditionStorage(),JSON.stringify({executor:el('executor').value,draftSide:el('side').value,templateSource:draftTemplateSource,rows:conditionRows(),sizing:el('condition-sizing').value,autoPlan:readAutoPlan(),invalidation:readInvalidation(),entryQuality:readEntryQuality(),monitoring:readMonitorSettings(),timeout:el('condition-timeout').value,gap:el('condition-gap').value,finished:conditionFinished,lastResult:conditionLastResult,applied:conditionApplied?.state==='finished'?conditionApplied:null,showLevels:el('condition-show-levels').checked,showZones:el('condition-show-zones').checked}));}catch(_){conditionMessage('Cannot save condition draft locally.');}updateConditionSummaries();primitive?.update();}
   function conditionRow(value={rule:'TRADED_ABOVE',mode:'LIVE',timeframe:'H1',level:0,low:0,high:0}){
     const row=text('div','','terminal-condition-row');row.dataset.visible=String(value.visible!==false);row.dataset.conditionId=typeof value.id==='string'&&value.id&&!([...el('condition-list').children].some(item=>item.dataset.conditionId===value.id))?value.id:crypto.randomUUID();
     const header=text('div','','terminal-condition-row-header'),summary=text('button','','terminal-condition-summary'),editor=text('div','','terminal-condition-editor');summary.type='button';summary.setAttribute('aria-expanded','true');summary.onclick=()=>selectCondition(selectedConditionRow===row?null:row);const badge=text('span','Draft','terminal-condition-progress');badge.dataset.progress='draft';badge.setAttribute('aria-label','Condition progress');const duplicate=text('button','⧉','terminal-condition-duplicate');duplicate.type='button';duplicate.title='Duplicate condition';duplicate.setAttribute('aria-label','Duplicate condition');duplicate.onclick=event=>{event.stopPropagation();duplicateCondition(row);};header.append(summary,badge,duplicate);row.append(header,editor);
@@ -749,7 +750,7 @@
     selectedConditionRow=null;conditionPick=null;
     el('condition-show-levels').checked=value.showLevels!==false;el('condition-show-zones').checked=value.showZones!==false;
     el('condition-list').replaceChildren();el('condition-action').value='ALERT';
-    el('condition-sizing').value=value.sizing==='AUTO'?'AUTO':'MANUAL';setAutoPlan(value.autoPlan);setInvalidation(value.invalidation);setEntryQuality(value.entryQuality);setMonitorSettings(value.monitoring);draftTemplateSource=value.templateSource||null;if(['BUY','SELL'].includes(value.draftSide))el('side').value=value.draftSide;
+    el('condition-sizing').value=value.sizing==='AUTO'?'AUTO':'MANUAL';setAutoPlan(value.autoPlan);setInvalidation(value.invalidation);setEntryQuality(value.entryQuality);setMonitorSettings(value.monitoring);draftTemplateSource=value.templateSource||null;el('executor').value=value.executor==='EA'?'EA':'PYTHON';renderEAControls();if(['BUY','SELL'].includes(value.draftSide))el('side').value=value.draftSide;
     for(const name of ['timeout','gap'])el('condition-'+name).value=Number.isFinite(Number(value[name]))&&Number(value[name])>=0?value[name]:(name==='gap'?300:0);
     if(Array.isArray(value.rows))for(const row of value.rows)if(row&&typeof row==='object')conditionRow(row);
     resetConditionUndo();renderConditionValidation();if(conditionEvents.length)logConditionEvent('Restored','Saved draft restored. Monitoring was not resumed.');
@@ -808,6 +809,7 @@
       serverRegistryId=payload.registry_id;serverSnapshotRevision=payload.snapshot_revision;
     }
     monitorHealthReceived=Date.now();monitorHealthError=false;monitorHealth=payload.health||null;
+    if(payload.ea){eaState=payload.ea;renderEAControls();}
     if(payload.keep_awake)renderKeepAwake(payload.keep_awake);
     if(payload.restart_resume)renderRestartResume(payload.restart_resume);
     if(Array.isArray(payload.runs)){serverMonitors=payload.runs;const ids=new Set(serverMonitors.map(run=>run.id));for(const id of monitorEstimates.keys())if(!ids.has(id)){monitorEstimates.delete(id);monitorEstimateOpen.delete(id);}}
@@ -877,7 +879,7 @@
       const rows=C.validate(conditionRows()),settings=conditionComparisonSettings();
       if(readMonitorSettings().group_policy==='FIRST_ENTRY'&&!readMonitorSettings().group)throw Error('Name a linked group for first-entry cancellation.');
       conditionBusy=true;updateTicket();invalidate();
-      const result=await call('terminal/conditions/start',{request_id:crypto.randomUUID(),multiple:true,replace_id:serverMonitor?.scope===scope&&serverMonitor.symbol===el('symbol').value&&serverMonitor.id!==serverDetachedId?serverMonitor.id:null,...readMonitorSettings(),symbol:el('symbol').value,expected_account:market.account,expected_server:market.server,rows,settings});
+      const result=await call('terminal/conditions/start',{executor:el('executor').value,request_id:crypto.randomUUID(),multiple:true,replace_id:serverMonitor?.scope===scope&&serverMonitor.symbol===el('symbol').value&&serverMonitor.id!==serverDetachedId?serverMonitor.id:null,...readMonitorSettings(),symbol:el('symbol').value,expected_account:market.account,expected_server:market.server,rows,settings});
       conditionFinished='';serverStateKey='';selectedMonitorId=result.run?.id||selectedMonitorId;serverDetachedId='';receiveServerConditions(result);
     }catch(error){logConditionEvent('Start blocked',error.message);conditionMessage('Start not confirmed: '+error.message);await pollServerConditions();}
     finally{conditionBusy=false;updateTicket();}
@@ -1082,7 +1084,7 @@
     if(conditionBusy||submitting||reviewing||closing){conditionMessage('Wait for the current broker request to finish before creating a new draft.');return;}
     finishConditionDrag(true);conditionPick=null;draftTemplateSource=null;
     if(conditionFinished)conditionLastResult=conditionFinished;
-    conditionFinished='';conditionRun=null;conditionApplied=null;selectedConditionRow=null;el('condition-list').replaceChildren();
+    el('executor').value='PYTHON';renderEAControls();conditionFinished='';conditionRun=null;conditionApplied=null;selectedConditionRow=null;el('condition-list').replaceChildren();
     el('condition-action').value='ALERT';setAutoPlan();setInvalidation();setEntryQuality();setMonitorSettings();el('condition-start').textContent='Start conditions';
     endOrderEdit();dismissTicketDraft();el('volume').value=market?.volume_min||.01;
     logConditionEvent('New draft','New setup draft created. Automatic entry is off.');
@@ -1226,7 +1228,7 @@
 
   let conditionComparisonKey='';
   function conditionComparisonSettings(){
-    return {template:draftTemplateSource?structuredClone(draftTemplateSource):null,action:el('condition-action').value,sizing:el('condition-sizing').value,autoPlan:readAutoPlan(),invalidation:readInvalidation(),entryQuality:readEntryQuality(),monitoring:readMonitorSettings(),timeout:el('condition-timeout').value,gap:el('condition-gap').value,ticket:Object.fromEntries(['side','order-kind','order-price','volume','sl','tp'].map(name=>[name,el(name).value]))};
+    return {executor:el('executor').value,template:draftTemplateSource?structuredClone(draftTemplateSource):null,action:el('condition-action').value,sizing:el('condition-sizing').value,autoPlan:readAutoPlan(),invalidation:readInvalidation(),entryQuality:readEntryQuality(),monitoring:readMonitorSettings(),timeout:el('condition-timeout').value,gap:el('condition-gap').value,ticket:Object.fromEntries(['side','order-kind','order-price','volume','sl','tp'].map(name=>[name,el(name).value]))};
   }
   function comparisonPrice(value){const n=Number(value);return Number.isFinite(n)&&n>0?n.toLocaleString('en-US',{maximumFractionDigits:8}):'Not set';}
   function comparisonSettings(settings){
@@ -1330,6 +1332,7 @@
         for(const [field,saved] of [['order-price','order-price'],['sl','sl'],['tp','tp']])el(field).value=price(ticket[saved])||'';
         for(const row of rows)conditionRow(row);
       });
+      el('executor').value=settings.executor==='EA'?'EA':'PYTHON';renderEAControls();
       draftTemplateSource={id:template.id||'starter:'+template.key,name:template.name,kind:template.id?'personal':'starter',version:template.version||1};saveConditions();
       updateOrderHint();invalidate();syncDraftLines();selectSetupTab('conditions');
       conditionMessage(`Draft loaded from “${template.name}”. Monitoring stopped; automatic entry off. Review conditions and Order before Start.`);
@@ -1412,6 +1415,15 @@
     const fresh=market&&Date.now()/1000-market.quote_time<=30&&market.quote_time<=Date.now()/1000+5;
     const monitoring=readMonitorSettings();if(monitoring.group_policy==='FIRST_ENTRY'&&!monitoring.group)add('Linked setups','blocked','Name a linked group for first-entry cancellation.');
     add('Quotes',fresh?'ready':'blocked',!market?'Connect MT5 and load this market.':fresh?'Current broker quote available.':'Quote is stale. Wait for a fresh quote or reconnect.');
+    if(el('executor').value==='EA'){
+      add('EA connection',eaState?.connected&&!eaState?.error?'ready':'blocked',eaState?.error||eaState?.message||'Attach the matching TradeTrace EA to MT5.');
+      if(!conditionRows().length)add('EA conditions','blocked','EA mode needs at least one condition.');
+      if(el('condition-action').value==='REVIEW')add('EA execution','blocked','EA v1 supports alerts or automatic entry; choose Python for review-before-entry.');
+      if(readAutoPlan().enabled&&readAutoPlan().entry==='CONFIRM')add('EA plan','blocked','Retest + confirmation remains Python-only in EA v1.');
+      if(monitoring.group||monitoring.group_policy!=='ALL')add('EA linked setups','blocked','Clear linked group settings; EA v1 runs independent setups.');
+      if(trade&&(!eaState?.orders_enabled||market&&!market.demo&&!eaState?.live_enabled))add('EA permissions','blocked','Enable the companion EA order inputs and Algo Trading in MT5; LIVE also needs InpEnableLiveOrders.');
+      if(serverMonitor&&serverMonitorActive()&&serverMonitor.id!==serverDetachedId)add('EA ownership','blocked','Stop the selected setup and wait for acknowledgement before applying a new EA Start. Use New setup for an independent monitor.');
+    }
     const rows=conditionRows(),invalid=rows.map((row,index)=>Object.keys(C.fieldErrors(row)).length?index+1:0).filter(Boolean);
     add('Conditions',conditionDraftValid?'ready':'blocked',invalid.length?`Fix highlighted fields in condition ${invalid.join(', ')}.`:!conditionDraftValid?'Fix timeout or quote-gap settings.':rows.length?`${rows.length} valid condition${rows.length===1?'':'s'}, in order.`:'No conditions: Start acts immediately.');
     for(const [index,row] of rows.entries())if(C.structure(row.rule)&&!Object.keys(C.fieldErrors(row)).length){const info=draftStructure(row);add(`Structure step ${index+1}`,'waiting',`${row.timeframe} · ${info.status}. Only a new close while this step is active can pass.`);}
@@ -1419,7 +1431,7 @@
     if(trade){
       for(const error of entryQualityErrors(readEntryQuality(),rows))add('Entry quality','blocked',error);
       if(readEntryQuality().enabled)add('Entry quality','pending',qualityDescription(readEntryQuality())+' Checked at execution; failure skips without retry.');
-      add('Trading permissions',market?.trading_allowed===false?'blocked':market?.trading_allowed===true?'ready':'pending',market?.trading_allowed===false?'Enable account trading, Algo Trading and external Python trading in MT5.':market?.trading_allowed===true?'MT5 trading permissions enabled.':'Permissions will be checked by MT5 before execution.');
+      if(el('executor').value!=='EA')add('Trading permissions',market?.trading_allowed===false?'blocked':market?.trading_allowed===true?'ready':'pending',market?.trading_allowed===false?'Enable account trading, Algo Trading and external Python trading in MT5.':market?.trading_allowed===true?'MT5 trading permissions enabled.':'Permissions will be checked by MT5 before execution.');
       if(readAutoPlan().enabled){
         const protectionPlan=readAutoPlan();if((protectionPlan.stop_basis==='SIGNAL'||protectionPlan.hold_breakout&&protectionPlan.entry==='MARKET')&&!rows.some(row=>C.structure(row.rule)&&row.rule.endsWith(el('side').value==='BUY'?'_UP':'_DOWN')))add('Automatic plan','blocked','Add a matching BOS/MS condition for breakout holding or signal-candle stop placement.');
         for(const error of autoPlanErrors(readAutoPlan()))add('Automatic plan','blocked',error);
@@ -1561,7 +1573,9 @@
       await openMonitoredSetup(id);if(selectedMonitorId===id){openSetupBuilder('review');syncConditionStartLabel();renderBuilderSummary();}
     }catch(error){conditionMessage('Review unavailable: '+error.message);}
   }
-  function syncConditionStartLabel(){el('condition-start').textContent=el('condition-action').value==='AUTO'?'Arm automatic entry':el('condition-action').value==='REVIEW'?'Start conditions for review':'Start conditions';}
+  function renderEAControls(){const native=el('executor').value==='EA';el('ea-status').hidden=!native;el('ea-status').textContent=eaState?.error||eaState?.message||'Checking companion EA connection…';}
+  el('executor').onchange=()=>{renderEAControls();syncConditionStartLabel();invalidate();saveConditions();renderSetupReadiness();renderBuilderSummary();};
+  function syncConditionStartLabel(){el('condition-start').textContent=(el('executor').value==='EA'?'EA · ':'')+(el('condition-action').value==='AUTO'?'Arm automatic entry':el('condition-action').value==='REVIEW'?'Start conditions for review':'Start conditions');}
   const monitorOutcomes=new Map();
   let outcomeRevision=0;
   let monitorFilter='all',monitorOpener=null,historyPage=0;
@@ -1664,7 +1678,7 @@
       if(pending){const ticket=run.settings.ticket;const recordedLevel=monitorTradeOutcome(run)?.price||run.result.requested_price;const level=recordedLevel||(run.settings.autoPlan?.entry==='RETEST'? [...(run.observations||[])].reverse().find(event=>event.structure?.direction===(ticket.side==='BUY'?1:-1))?.structure?.level:ticket['order-price']);card.append(text('p',`Order #${run.result.order} · ${ticket.side} ${run.settings.autoPlan?.entry==='RETEST'?'LIMIT':'pending'}${Number(level)>0?' at '+level:''}. Broker order remains until filled, cancelled or expired.`,'terminal-monitor-pending-info'));if(run.outcome_error)card.append(text('p','Status refresh unavailable: '+run.outcome_error,'terminal-monitor-meta'));}
       const row=run.rows[run.applied.index];
       if(row)card.append(text('strong',`Step ${run.applied.index+1} of ${run.rows.length} · ${row.mode==='CANDLE'?row.timeframe+' · ':''}${C.rules[row.rule]||row.rule}`,'terminal-monitor-rule'));
-      const facts=text('div','','terminal-monitor-facts');
+      const facts=text('div','','terminal-monitor-facts');facts.append(text('span',run.executor==='EA'?'MT5 EA execution owner':'Python execution owner'));
       facts.append(text('span',run.action==='AUTO'?'Automatic entry':run.action==='REVIEW'?'Review before entry':'Alert only'),text('span',run.settings.autoPlan?.enabled?'Risk '+run.settings.autoPlan.risk+'%':run.settings.sizing==='AUTO'?'Risk 2%':'Lots '+run.settings.ticket.volume));card.append(facts);
       if(run.invalidation?.enabled)card.append(text('span',(run.phase==='saved'?'Previous cancellation: Bid ':'Cancel if Bid ')+(run.invalidation.direction==='BELOW'?'≤ ':'≥ ')+run.invalidation.level,'terminal-monitor-cancel'));
       if(run.group)card.append(text('span',`${run.group} · ${run.group_policy==='FIRST_ENTRY'?'First entry stops others':'All may enter'}`,'terminal-monitor-meta'));
@@ -1793,7 +1807,7 @@
       invalidate();selectedMonitorId=id;serverMonitor=null;serverStateKey='';serverDetachedId='';serverReviewShown='';conditionFinished='';conditionApplied=null;
       const settings=run.settings,ticket=settings.ticket;conditionHistorySuspended=true;el('condition-list').replaceChildren();
       for(const row of run.rows)conditionRow(row);
-      draftTemplateSource=settings.template||null;setAutoPlan(settings.autoPlan);setEntryQuality(settings.entryQuality);setInvalidation(settings.invalidation);setMonitorSettings({name:run.name,group:run.group,group_policy:run.group_policy});
+      draftTemplateSource=settings.template||null;el('executor').value=settings.executor==='EA'?'EA':'PYTHON';renderEAControls();setAutoPlan(settings.autoPlan);setEntryQuality(settings.entryQuality);setInvalidation(settings.invalidation);setMonitorSettings({name:run.name,group:run.group,group_policy:run.group_policy});
       for(const name of ['sizing','timeout','gap','action'])el('condition-'+name).value=settings[name];syncConditionStartLabel();
       for(const name of ['side','order-kind','order-price','volume','sl','tp'])el(name).value=ticket[name]??'';
       conditionHistorySuspended=false;resetConditionUndo();saveConditions();updateOrderHint();syncDraftLines();selectSetupTab('conditions');
@@ -1893,7 +1907,7 @@
     builderMove(el('conditions-panel'),builderPanels.conditions);builderMove(el('setup-order-panel'),builderPanels.entry);
     const templates=document.createElement('details');templates.id='terminal-builder-templates';templates.className='builder-temporary';templates.innerHTML='<summary>Choose a starter or saved template</summary>';templates.open=conditionRows().length===0;el('conditions-panel').prepend(templates);builderMove(el('condition-starters'),templates);builderMove(el('condition-templates'),templates);el('conditions-panel').querySelector(':scope>p.terminal-muted')?.classList.add('builder-advanced');
     builderMove(form.querySelector('.terminal-setup-risk'),builderPanels.entry);
-    builderMove(el('condition-action').parentElement,builderPanels.entry);
+    builderMove(el('ea-controls'),builderPanels.entry);builderPanels.entry.prepend(el('ea-controls'));builderMove(el('condition-action').parentElement,builderPanels.entry);
     builderMove(el('auto-plan-enabled').parentElement,builderPanels.entry);builderMove(el('auto-plan'),builderPanels.entry);
     const planFields=document.createElement('div');planFields.className='terminal-builder-plan-fields builder-temporary';el('auto-plan').insertBefore(planFields,el('auto-plan').querySelector('label'));for(const label of [...el('auto-plan').querySelectorAll(':scope>label')])builderMove(label,planFields);
     for(const name of ['invalidation-enabled','quality-enabled']){const label=el(name).parentElement;label.classList.add('builder-advanced');builderMove(label,builderPanels.entry);}
@@ -1952,7 +1966,7 @@
     dialog.classList.toggle('builder-use-auto',plan.enabled);if(plan.enabled&&!dialog.classList.contains('builder-advanced')&&!el('auto-plan').open)el('auto-plan').open=true;
     setText(el('builder-context'),`${el('symbol').value||'Select a market'} · ${market?(market.demo?'Demo':'LIVE')+' account '+market.account:'Connect MT5'} · ${name}`);
     setText(el('builder-story'),shortDraftStory());
-    const facts=[['Execution',{ALERT:'Alerts only',REVIEW:'Prepare order for review',AUTO:'One automatic entry attempt'}[el('condition-action').value]],['Entry',plan.enabled?(plan.entry==='RETEST'?'Limit retest · expires in '+plan.expiry+' minutes':plan.entry==='CONFIRM'?'Retest + rejection close → market':'Market after confirmation'):side+' '+(el('order-kind').value==='MARKET'?'market':'pending at '+el('order-price').value)],['Risk & target',plan.enabled?`${plan.risk}% equity · ${plan.rr}R target · ${plan.timeframe} swing stop (${plan.sensitivity} candles, ${plan.buffer} ticks)${plan.stop_basis==='SIGNAL'?' · beyond signal candle':''}${plan.hold_breakout&&plan.entry!=='RETEST'?' · breakout must hold':''}`:`${el('volume').value||'—'} lots · SL ${el('sl').value||'not set'} · TP ${el('tp').value||'not set'}`],['Cancellation',invalidationDescription(readInvalidation())],['Entry quality',qualityDescription(readEntryQuality())],['Linked setups',readMonitorSettings().group?readMonitorSettings().group+' · '+(readMonitorSettings().group_policy==='FIRST_ENTRY'?'first entry stops others':'all may enter'):'Independent'],['Timing',`Timeout ${el('condition-timeout').value||0} min · quote-gap reset ${el('condition-gap').value||0} sec`]];
+    const facts=[['Execution owner',el('executor').value==='EA'?'MT5 companion EA':'TradeTrace server (Python)'],['Execution',{ALERT:'Alerts only',REVIEW:'Prepare order for review',AUTO:'One automatic entry attempt'}[el('condition-action').value]],['Entry',plan.enabled?(plan.entry==='RETEST'?'Limit retest · expires in '+plan.expiry+' minutes':plan.entry==='CONFIRM'?'Retest + rejection close → market':'Market after confirmation'):side+' '+(el('order-kind').value==='MARKET'?'market':'pending at '+el('order-price').value)],['Risk & target',plan.enabled?`${plan.risk}% equity · ${plan.rr}R target · ${plan.timeframe} swing stop (${plan.sensitivity} candles, ${plan.buffer} ticks)${plan.stop_basis==='SIGNAL'?' · beyond signal candle':''}${plan.hold_breakout&&plan.entry!=='RETEST'?' · breakout must hold':''}`:`${el('volume').value||'—'} lots · SL ${el('sl').value||'not set'} · TP ${el('tp').value||'not set'}`],['Cancellation',invalidationDescription(readInvalidation())],['Entry quality',qualityDescription(readEntryQuality())],['Linked setups',readMonitorSettings().group?readMonitorSettings().group+' · '+(readMonitorSettings().group_policy==='FIRST_ENTRY'?'first entry stops others':'all may enter'):'Independent'],['Timing',`Timeout ${el('condition-timeout').value||0} min · quote-gap reset ${el('condition-gap').value||0} sec`]];
     const factsNode=el('builder-facts'),factsKey=JSON.stringify(facts);if(factsNode.dataset.key!==factsKey){factsNode.dataset.key=factsKey;factsNode.replaceChildren(...facts.flatMap(([label,value])=>[text('dt',label),text('dd',value)]));}
   }
   let accountExposure=null,exposureBusy=false;
@@ -2012,15 +2026,24 @@
     el('backtest-result').hidden=true;el('backtest-result').dataset.job='';
     backtestSnapshot={symbol:el('symbol').value,expected_account:market.account,expected_server:market.server,rows:structuredClone(conditionRows()),settings:structuredClone(conditionComparisonSettings())};
     el('backtest-snapshot').textContent=`${readMonitorSettings().name||'Unnamed draft'} · ${backtestSnapshot.symbol} · ${market.server} / ${market.account} · ${market.currency||'account currency'}. `+shortDraftStory();
+    el('backtest-title').textContent='Backtest setup';renderBacktestMode();
     el('backtest-equity').value=market.equity||10000;el('backtest-execution').value=el('condition-action').value==='ALERT'?'conditions':'trade';
   }
   function backtestControls(){const busy=backtestBusy||backtestActive();for(const name of ['run','capture','start','end','equity','commission','slippage','execution','mode','equity-mode'])el('backtest-'+name).disabled=busy;el('backtest-cancel').disabled=!backtestActive();}
   function showBacktest(){
-    try{if(!backtestSnapshot)captureBacktest();if(el('setup-builder').open)closeSetupBuilder(true);el('backtest').showModal();if(backtestActive())pollBacktest();}catch(error){status(error.message);}
+    try{if(!backtestSnapshot||backtestSnapshot.kind==='strategy')captureBacktest();if(el('setup-builder').open)closeSetupBuilder(true);el('backtest').showModal();if(backtestActive())pollBacktest();}catch(error){status(error.message);}
   }
-  function renderBacktestMode(){const repeated=el('backtest-mode').value==='repeat';el('backtest-equity-mode-label').hidden=!repeated;el('backtest-execution').options[0].textContent=repeated?'Simulate trades':'Simulate one trade';el('backtest-mode-description').textContent=repeated?'One setup at a time. After closure/expiry, re-arm on a later historical tick. Alerts, cancellations and skips wait at least 2 seconds. Swings reset; manual levels stay fixed. Percentage-based sizing uses fixed equity or the closed balance; manual lots stay unchanged. Missing required data stops the run. Up to 500 attempts.':'One setup from the chosen historical start; no re-arming.';}
+  function renderBacktestMode(){const strategy=backtestSnapshot?.kind==='strategy';el('backtest-mode').closest('label').hidden=strategy;el('backtest-capture').hidden=strategy;if(strategy)el('backtest-mode').value='repeat';const repeated=el('backtest-mode').value==='repeat';el('backtest-equity-mode-label').hidden=!repeated;el('backtest-execution').options[0].textContent=repeated?'Simulate trades':'Simulate one trade';el('backtest-mode-description').textContent=strategy?'Uses the full server strategy: higher-timeframe trend filter, new signals, symbol exposure, cooldown and the selected attempt limit. Stops signal generation at that limit; existing trades continue through the test. Historical quote gaps skip stale samples; missing required candles stop generation. Imported external EX5 files are tested in MT5 Strategy Tester.':repeated?'One setup at a time. After closure/expiry, re-arm on a later historical tick. Alerts, cancellations and skips wait at least 2 seconds. Swings reset; manual levels stay fixed. Percentage-based sizing uses fixed equity or the closed balance; manual lots stay unchanged. Missing required data stops the run. Up to 500 attempts.':'One setup from the chosen historical start; no re-arming.';}
   el('backtest-mode').onchange=renderBacktestMode;renderBacktestMode();
   el('backtest-open').onclick=showBacktest;
+  window.openStrategyBacktest=snapshot=>{
+    if(backtestActive()||backtestBusy)throw Error('A backtest is already running. Finish or cancel it before capturing another strategy.');
+    backtestSnapshot=structuredClone(snapshot);backtestSnapshot.kind='strategy';el('backtest-title').textContent='Backtest BOS/MS strategy';
+    el('backtest-snapshot').textContent=`${snapshot.symbol} · ${snapshot.expected_server} / ${snapshot.expected_account} · ${snapshot.strategy_config.timeframe} ${snapshot.strategy_config.signal} · ${snapshot.strategy_config.direction==='TREND'?snapshot.strategy_config.trend_timeframe+' trend filter':snapshot.strategy_config.direction} · ${snapshot.strategy_config.entry} · ${snapshot.strategy_config.risk}% risk · ${snapshot.strategy_config.rr}R · limit ${snapshot.strategy_config.max_trades} attempts.`;
+    el('backtest-result').hidden=true;el('backtest-result').dataset.job='';el('backtest-status').textContent='Strategy inputs captured. Choose a historical period; this cannot start live trading.';
+    el('backtest-execution').value='trade';renderBacktestMode();backtestControls();el('backtest').showModal();
+  };
+
   const backtestBuilderButton=text('button','Backtest draft');backtestBuilderButton.type='button';backtestBuilderButton.onclick=showBacktest;
   el('builder-mode').before(backtestBuilderButton);
   el('backtest-capture').onclick=()=>{try{captureBacktest();el('backtest-status').textContent='Current draft captured. Review dates and simulation settings before Run.';}catch(error){el('backtest-status').textContent=error.message;}};
@@ -2034,7 +2057,7 @@
       const body={...structuredClone(backtestSnapshot),start:new Date(el('backtest-start').value).getTime()/1000,end:new Date(el('backtest-end').value).getTime()/1000,equity:Number(el('backtest-equity').value),commission:Number(el('backtest-commission').value),slippage:Number(el('backtest-slippage').value),simulate_trade:el('backtest-execution').value==='trade',repeat:el('backtest-mode').value==='repeat',equity_mode:el('backtest-mode').value==='repeat'?el('backtest-equity-mode').value:'fixed'};
       if(![body.start,body.end,body.equity,body.commission,body.slippage].every(Number.isFinite))throw Error('Enter valid dates, equity and costs.');
       if(body.equity<=0||body.commission<0||body.slippage<0||body.end<=body.start||body.end-body.start>7*86400||body.end>Date.now()/1000)throw Error('Choose a past period up to 7 days, positive equity and nonnegative costs.');
-      C.validate(body.rows);const response=await call('backtest/start',body);backtestJob=response.job;renderBacktestJob();scheduleBacktest();
+      if(body.kind!=='strategy')C.validate(body.rows);const response=await call('backtest/start',body);backtestJob=response.job;renderBacktestJob();scheduleBacktest();
     }catch(error){el('backtest-status').textContent='Backtest not started: '+error.message;}
     finally{backtestBusy=false;backtestControls();}
   };
@@ -2053,9 +2076,9 @@
   }
   function renderBacktestResult(result){
     backtestResult=result;el('backtest-result').hidden=false;renderBacktestAttempts();const trade=result.trade,summary=el('backtest-summary');summary.replaceChildren();
-    const label=({repeated_complete:'Repeated test finished',repeated_stopped:'Repeated test stopped early',running:'Conditions not completed',paused:'Paused by historical quote gap',conditions_passed:'All conditions passed',open:'Position still open at end',pending:'Pending order unfilled at end',closed:'Simulated trade closed',expired:'Pending order expired',invalidated:'Setup cancelled',skipped:'Entry skipped',stopped:'Setup stopped',finished:'Finished without a simulated fill'})[result.state]||result.state;
-    summary.append(text('h3',label),text('p',`${result.repeat?'Inspected attempt: ':''}${result.completed_steps}/${result.total_steps} conditions passed · ${result.processed_ticks} ticks processed / ${result.loaded_ticks} loaded · ${result.currency}`),text('p',`Requested ${new Date(result.requested_start*1000).toLocaleString()} → ${new Date(result.requested_end*1000).toLocaleString()}. First quote ${new Date(result.effective_start*1000).toLocaleString()}; last supplied quote ${new Date(result.last_tick*1000).toLocaleString()}.`),text('p',`Maximum simulated drawdown ${result.max_drawdown.toFixed(2)} ${result.currency} (${result.max_drawdown_percent.toFixed(2)}%).`));
-    if(result.repeat){const stats=result.summary;summary.append(text('strong',`Closed-trade net ${stats.net.toFixed(2)} ${result.currency} · ${stats.trades} closed trades · ${stats.wins} wins / ${stats.losses} losses / ${stats.flat} flat`),text('p',`Win rate ${stats.win_rate===null?'—':stats.win_rate.toFixed(1)+'%'} · average R ${stats.average_r===null?'—':stats.average_r.toFixed(2)+'R'} (${stats.r_count} trades) · profit factor ${stats.profit_factor===null?(stats.no_losses?'No losses':'—'):stats.profit_factor.toFixed(2)}`),text('p',`${stats.attempts} attempts · ${stats.expired} expired · ${stats.skipped} skipped/cancelled · ${stats.open} open · ${stats.pending} pending · ${stats.conditions_passed} condition completions. Closed balance ${result.closed_balance.toFixed(2)} ${result.currency}. Sizing: ${result.equity_mode==='compound'?'closed balance compounding':'fixed starting equity'}. Open positions/unfilled orders are excluded from trade statistics.`));if(result.stop_reason)summary.append(text('p','Run stopped early: '+result.stop_reason,'terminal-recovery-notice'));const selected=result.attempts.find(attempt=>attempt.number===(result.selected_attempt||result.attempts.at(-1)?.number));if(selected)summary.append(text('h4',`Inspecting attempt #${selected.number} · ${selected.state} · sizing equity ${selected.sizing_equity.toFixed(2)} ${result.currency}`));}
+    const label=({repeated_complete:result.kind==='strategy'?'Strategy test finished':'Repeated test finished',repeated_stopped:'Repeated test stopped early',running:'Conditions not completed',paused:'Paused by historical quote gap',conditions_passed:'All conditions passed',open:'Position still open at end',pending:'Pending order unfilled at end',closed:'Simulated trade closed',expired:'Pending order expired',invalidated:'Setup cancelled',skipped:'Entry skipped',stopped:'Setup stopped',finished:'Finished without a simulated fill'})[result.state]||result.state;
+    summary.append(text('h3',label),text('p',`${result.kind==='strategy'?'BOS/MS strategy · ':result.repeat?'Inspected attempt: ':''}${result.completed_steps}/${result.total_steps} ${result.kind==='strategy'?'signal steps':'conditions'} passed · ${result.processed_ticks} ticks processed / ${result.loaded_ticks} loaded · ${result.currency}`),text('p',`Requested ${new Date(result.requested_start*1000).toLocaleString()} → ${new Date(result.requested_end*1000).toLocaleString()}. First quote ${new Date(result.effective_start*1000).toLocaleString()}; last supplied quote ${new Date(result.last_tick*1000).toLocaleString()}.`),text('p',`Maximum simulated drawdown ${result.max_drawdown.toFixed(2)} ${result.currency} (${result.max_drawdown_percent.toFixed(2)}%).`));
+    if(result.repeat){const stats=result.summary;summary.append(text('strong',`Closed-trade net ${stats.net.toFixed(2)} ${result.currency} · ${stats.trades} closed trades · ${stats.wins} wins / ${stats.losses} losses / ${stats.flat} flat`),text('p',`Win rate ${stats.win_rate===null?'—':stats.win_rate.toFixed(1)+'%'} · average R ${stats.average_r===null?'—':stats.average_r.toFixed(2)+'R'} (${stats.r_count} trades) · profit factor ${stats.profit_factor===null?(stats.no_losses?'No losses':'—'):stats.profit_factor.toFixed(2)}`),text('p',`${stats.attempts} attempts · ${stats.expired} expired · ${stats.skipped} skipped/cancelled · ${stats.open} open · ${stats.pending} pending · ${stats.conditions_passed} ${result.kind==='strategy'?'signal alerts':'condition completions'}. Closed balance ${result.closed_balance.toFixed(2)} ${result.currency}. Sizing: ${result.equity_mode==='compound'?'closed balance compounding':'fixed starting equity'}. Open positions/unfilled orders are excluded from trade statistics.`));if(result.stop_reason)summary.append(text('p','Run stopped early: '+result.stop_reason,'terminal-recovery-notice'));const selected=result.attempts.find(attempt=>attempt.number===(result.selected_attempt||result.attempts.at(-1)?.number));if(selected)summary.append(text('h4',`Inspecting attempt #${selected.number} · ${selected.state} · sizing equity ${selected.sizing_equity.toFixed(2)} ${result.currency}`));}
     if(trade){summary.append(text('p',`${trade.side} ${trade.kind} · ${trade.volume} lots · entry ${trade.entry??trade.requested_entry} · SL ${trade.sl} · TP ${trade.tp}`));if(Number.isFinite(trade.net))summary.append(text('strong',`${result.repeat?'Inspected trade net':'Net'} ${trade.net.toFixed(2)} ${result.currency}${Number.isFinite(trade.r_multiple)?' · '+trade.r_multiple.toFixed(2)+'R':''} · ${trade.reason}`));else if(Number.isFinite(trade.floating_net))summary.append(text('p',`Unrealized net ${trade.floating_net.toFixed(2)} ${result.currency} · not a completed trade.`));}
     if(!trade)summary.append(text('p',result.message));
     el('backtest-warnings').replaceChildren(...result.warnings.map(value=>text('li',value)));

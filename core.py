@@ -121,7 +121,7 @@ def closed_positions(deals):
                 10: 'Corporate action'}.get(b.reason, f'Unknown exit reason (code {b.reason})'),
             reason_code=b.reason,
             net=round(sum(d.profit + d.commission + d.swap + getattr(d, 'fee', 0) for d in rows), 2),
-            order=b.order, entry_order=a.order, exit_ticket=str(b.ticket)))
+            magic=str(getattr(a,'magic',0)),entry_comment=str(getattr(a,'comment','')),order=b.order, entry_order=a.order, exit_ticket=str(b.ticket)))
     return sorted(result, key=lambda p: p['end'], reverse=True), skipped
 
 
