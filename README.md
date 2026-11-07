@@ -570,3 +570,11 @@ This is a backtest of the built-in strategy, not an evaluator for arbitrary impo
 ### External EA manager
 
 **Terminal → External EAs** imports MT5 compiled EAs or source, copies them into an isolated MT5 folder, registers MT5 chart-template presets and offers explicit **Start / Stop / Restart** on dedicated charts. It is a controller-based management workflow, rather than file import alone. See [setup, permissions, supported scope and lifecycle](EXTERNAL_EAS.md). Built-in server strategies still need no EA attachment; only external-program management needs the one-time controller.
+
+### Chart analysis
+
+In Terminal, **Latest** restores about 120 recent candles; **Fit all** shows loaded history. Quote updates preserve your view. Open **Analysis → Show market structure** for an optional overlay using the exact condition BOS/MS detector. Only completed candles count. Swing markers appear on the candle that confirms the swing; up to four recent swings and four breaks are labelled. Dashed lines are tracking levels and may move as new swings confirm. This describes the loaded history and is not a trade recommendation.
+
+The summary shows current and selected higher-timeframe structure, the latest confirmed break, and stale-quote or insufficient-history context. Choose sensitivity and optional previous broker day/week highs/lows in Analysis; preferences save per account and symbol. Previous-period levels follow the broker D1/W1 candle boundaries.
+
+Click a break marker, level button, or recent event to inspect it. **Create condition draft** adds a matching future BOS/MS condition using the chart timeframe and sensitivity; it does not replay the historical break, start monitoring, or place an order. Unsupported custom condition timeframes disable this shortcut. **Measure risk / reward** selects the existing Long drawing; use Short for sell plans and drag the entry, stop and target handles to see distances, percentages and RR. Measurements do not submit orders.

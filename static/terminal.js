@@ -467,9 +467,10 @@
     ctx.restore();
   }
   function buildChart(){
-    const range=visibleDrawingRange();chart?.remove();chartReviewLines=[];chartReviewLineKey='';priceLines=[];selectedPriceLines=[];draftPriceLines=[];overlays={};
-    chart=L.createChart(el('chart'),{autoSize:true,layout:{background:{type:L.ColorType.Solid,color:'#0d1420'},textColor:'#8e9eb4',fontFamily:'Segoe UI, Arial',fontSize:11,attributionLogo:true,panes:{separatorColor:'#263143',separatorHoverColor:'#415671',enableResize:true}},grid:{vertLines:{color:'#192335'},horzLines:{color:'#192335'}},rightPriceScale:{borderColor:'#29364b',minimumWidth:74},timeScale:{borderColor:'#29364b',timeVisible:true,secondsVisible:el('timeframe').value.startsWith('S'),rightOffset:24,barSpacing:7},crosshair:{mode:L.CrosshairMode.Normal},localization:{locale:'en-US'}});
+    const range=visibleDrawingRange();chart?.remove();analysisMarkers=null;analysisLines=[];analysisRenderKey='';chartReviewLines=[];chartReviewLineKey='';priceLines=[];selectedPriceLines=[];draftPriceLines=[];overlays={};
+    chart=L.createChart(el('chart'),{autoSize:true,layout:{background:{type:L.ColorType.Solid,color:'#0d1420'},textColor:'#8e9eb4',fontFamily:'Segoe UI, Arial',fontSize:11,attributionLogo:true,panes:{separatorColor:'#263143',separatorHoverColor:'#415671',enableResize:true}},grid:{vertLines:{color:'#192335'},horzLines:{color:'#192335'}},rightPriceScale:{borderColor:'#29364b',minimumWidth:74},timeScale:{borderColor:'#29364b',timeVisible:true,secondsVisible:el('timeframe').value.startsWith('S'),rightOffset:8,barSpacing:7},crosshair:{mode:L.CrosshairMode.Normal},localization:{locale:'en-US'}});
     const priceFormat={type:'price',precision:market?.digits??5,minMove:market?.tick_size||10**-(market?.digits??5)};
+    chart.subscribeClick(event=>{const item=analysisMarkerItems.get(event.hoveredObjectId);if(item&&tool==='cursor')inspectAnalysis(item);});
     main=chart.addSeries(el('style').value==='line'?L.LineSeries:L.CandlestickSeries,el('style').value==='line'?{color:'#78a7ff',lineWidth:2,priceFormat}:{upColor:'#43c9a0',downColor:'#ef7385',wickUpColor:'#43c9a0',wickDownColor:'#ef7385',borderVisible:false,priceFormat});
     const line=(name,color,pane=0,title=name)=>{overlays[name]=chart.addSeries(L.LineSeries,{color,lineWidth:1,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,title,priceFormat:pane===0?priceFormat:{type:'price',precision:name==='rsi'?2:6,minMove:name==='rsi'?.01:.000001}},pane);};
     if(el('sma').checked)line('sma','#e4bd70',0,'SMA 20');if(el('ema').checked)line('ema','#a994ef',0,'EMA 50');
@@ -533,12 +534,12 @@
     priceLine(market.ask,'#ef7385','ASK');
     for(const p of market.positions.filter(p=>p.symbol===el('symbol').value&&p.ticket!==editingPosition?.ticket)){const selected=matched&&p.ticket===focus.position;priceLine(p.price_open,'#a994ef',`${selected?'Selected · ':''}#${p.ticket}`,selected);priceLine(p.sl,'#ef7385','SL',selected);priceLine(p.tp,'#43c9a0','TP',selected);}
     for(const order of market.orders||[])if(order.symbol===el('symbol').value){const selected=matched&&order.ticket===focus.order;priceLine(order.price,'#e4bd70',`${selected?'Selected · ':''}Pending #${order.ticket}`,selected);priceLine(order.sl,'#ef7385',`#${order.ticket} SL`,selected);priceLine(order.tp,'#43c9a0',`#${order.ticket} TP`,selected);}
-    if(first){if(visible&&visible.from<visible.to)restoreDrawingRange(visible);else chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-110),to:bars.length+24});}
+    if(first){if(visible&&visible.from<visible.to)restoreDrawingRange(visible);else chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-110),to:bars.length+8});}
     else if(range)restoreDrawingRange(range);
-    lastChartKey=workspaceKey();renderChartReview();updateOrderHint();syncDraftLines();updateSelectionPrices();primitive.update();el('chart-empty').hidden=true;
+    lastChartKey=workspaceKey();renderAnalysis();renderChartReview();updateOrderHint();syncDraftLines();updateSelectionPrices();primitive.update();el('chart-empty').hidden=true;
   }
   function setTool(value){finishConditionDrag(true);conditionPick=null;finishDrawingDrag(true);selectDrawing(-1);tool=value;pending=null;document.querySelectorAll('[data-drawing]').forEach(b=>{b.classList.toggle('selected',b.dataset.drawing===value);b.setAttribute('aria-pressed',String(b.dataset.drawing===value));});chart?.applyOptions({handleScroll:value==='cursor',handleScale:{axisPressedMouseMove:true,mouseWheel:value==='cursor',pinch:value==='cursor'}});el('chart').style.cursor=value==='cursor'?'crosshair':'copy';el('tool-hint').textContent=value==='cursor'?'Scroll to zoom · click drawings to select · drag empty space to pan':value==='level'?'Click anywhere in the price pane to place a level':isPosition({type:value})?'Click to place entry · drag entry, target, stop or width handles':'Click two anchors · Escape cancels';primitive?.update();}
-  function clearMarket(){clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;queueTicketEstimate();bars=[];renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
+  function clearMarket(){clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;queueTicketEstimate();bars=[];renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
   function selectionChanged(){revision++;clearMarket();setTool('cursor');persist();renderWatchlist();refresh();}
   function chooseSymbol(symbol){if(!symbols.includes(symbol))return;el('symbol').value=symbol;el('search').value='';el('search-results').hidden=true;selectionChanged();}
   function renderWatchlist(){
@@ -638,7 +639,7 @@
   };
   el('delete-drawing').onclick=removeSelectedDrawing;
   el('undo').onclick=()=>{selectDrawing(-1);state.drawings[drawingKey()]=currentDrawings().slice(0,-1);pending=null;persist();primitive?.update();};el('clear').onclick=()=>{selectDrawing(-1);state.drawings[drawingKey()]=[];pending=null;persist();primitive?.update();};
-  el('fit').onclick=()=>chart.timeScale().fitContent();el('latest').onclick=()=>chart.timeScale().scrollToRealTime();
+  el('fit').onclick=()=>chart.timeScale().fitContent();el('latest').onclick=()=>{if(!bars.length)return;chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-120),to:bars.length+8});};
   el('layout-save').onclick=()=>{saved.namedLayout=layout();persist();status('Layout saved. Use Restore layout to return to these settings.');};
   el('layout-restore').onclick=()=>{if(!saved.namedLayout){status('Save a layout first.');return;}applyLayout(saved.namedLayout);selectionChanged();buildChart();status('Saved layout restored.');};
   el('pane').addEventListener('keydown',event=>{if(event.target.closest('input,textarea,select,[contenteditable="true"]'))return;if(event.key==='Escape'){finishConditionDrag(true);conditionPick=null;finishOrderDrag(true);setTool('cursor');}if((event.key==='Delete'||event.key==='Backspace')&&selectedDrawing>=0){event.preventDefault();removeSelectedDrawing();}});
@@ -718,6 +719,75 @@
   el('chart').addEventListener('pointerup',event=>{if(conditionDrag){event.preventDefault();event.stopImmediatePropagation();finishConditionDrag();return;}if(orderDrag){event.preventDefault();event.stopImmediatePropagation();finishOrderDrag();return;}if(!drawingDrag)return;event.preventDefault();event.stopImmediatePropagation();finishDrawingDrag();},true);
   el('chart').addEventListener('pointercancel',()=>{finishConditionDrag(true);finishOrderDrag(true);finishDrawingDrag(true);},true);
   const C=window.TerminalConditions;
+  let analysisMarkers=null,analysisLines=[],analysisRenderKey='',analysisPreferenceKey='',analysisSelection=null,analysisMarkerItems=new Map();
+  const analysisCache=new WeakMap();
+  function clearAnalysis(){
+    if(main)for(const line of analysisLines)main.removePriceLine(line);
+    analysisLines=[];analysisMarkers?.setMarkers([]);analysisRenderKey='';analysisSelection=null;analysisMarkerItems.clear();
+    el('analysis-panel').hidden=true;el('analysis-condition').disabled=true;
+  }
+  function analysisPreferences(save=false){
+    const key='tradetrace.chartAnalysis.v1:'+scope+':'+el('symbol').value;
+    if(save){try{localStorage.setItem(key,JSON.stringify({enabled:el('analysis-enabled').checked,sensitivity:el('analysis-sensitivity').value,higher:el('analysis-higher').value,keyLevels:el('analysis-key-levels').checked}));}catch(_){}return;}
+    if(key===analysisPreferenceKey)return;analysisPreferenceKey=key;
+    let value={};try{value=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
+    el('analysis-enabled').checked=value.enabled===true;el('analysis-key-levels').checked=value.keyLevels===true;
+    el('analysis-sensitivity').value=['1','2','3','5'].includes(value.sensitivity)?value.sensitivity:'2';
+    el('analysis-higher').value=['H1','H4','D1'].includes(value.higher)?value.higher:'H4';
+  }
+  function chartStructure(tf,n){
+    const history=structureHistories.get(structureKey(tf));if(!history||history.error)return null;
+    // Rebuild only when completed candle data changes, never on every quote.
+    if(!analysisCache.has(history))analysisCache.set(history,new Map());
+    const cache=analysisCache.get(history);if(!cache.has(n))cache.set(n,A.structureAnalysis(C,history.candles,n));
+    return cache.get(n);
+  }
+  function inspectAnalysis(item){
+    analysisSelection=item;
+    el('analysis-inspect').textContent=item.historical?`${item.label} at ${format(item.level)}. Break candle opened ${new Date(item.time*1000).toLocaleString()} (local); confirmed only at its close. Historical event; a new condition waits for a future matching break.`:`${C.rules[item.rule]} watches ${format(item.level)}. Swing confirmed by candle ${new Date(item.confirmed_time*1000).toLocaleString()} (local). Tracking level may move when new swings confirm.`;
+    el('analysis-condition').disabled=!C.frames.includes(el('timeframe').value);
+  }
+  function renderAnalysis(){
+    if(!market||!main)return;analysisPreferences();
+    const showStructure=el('analysis-enabled').checked,showKeyLevels=el('analysis-key-levels').checked;
+    if(!showStructure&&!showKeyLevels){clearAnalysis();return;}
+    el('analysis-panel').hidden=false;
+    const tf=el('timeframe').value,n=Number(el('analysis-sensitivity').value),higher=el('analysis-higher').value,result=showStructure?chartStructure(tf,n):null,htf=showStructure?chartStructure(higher,n):null;
+    const bias=value=>value===1?'Bullish':value===-1?'Bearish':'Undetermined';
+    const stale=Date.now()/1000-market.quote_time>30;
+    const higherValid=(()=>{const seconds=code=>{const [,unit,n]=intervalParts(code);return Number(n)*intervalUnits[unit][3];};return seconds(higher)>seconds(tf);})();
+    el('analysis-summary').textContent=`${intervalLabel(tf)} structure · ${result?bias(result.bias):'Loading'}`;
+    el('analysis-context').textContent=`${stale?'STALE QUOTES · Historical context only. ':''}${higherValid?`${higher}: ${htf?bias(htf.bias):'Loading broker history'}`:'Choose a higher timeframe in Analysis.'} · ${n} swing candles each side · ${result?.count||0} completed candles. ${result&&!result.bias?'Waiting for clear structure. ':''}Wicks do not count as breaks. Based on loaded broker history.`;
+    if(!showStructure){el('analysis-summary').textContent='Previous broker day / week levels';el('analysis-context').textContent=`${stale?'STALE QUOTES · Historical context only. ':''}Highs and lows from completed broker D1/W1 candles. Levels outside the visible price range may not appear on the chart.`;}
+    el('analysis-events').parentElement.hidden=!showStructure;el('analysis-inspect').hidden=el('analysis-condition').hidden=!showStructure;
+    const latestBreak=result?.events.at(-1);if(latestBreak)el('analysis-context').textContent+=` Latest confirmed: ${latestBreak.direction===1?'bullish':'bearish'} ${latestBreak.type} at ${format(latestBreak.level)}.`;
+    const keyLevels=el('analysis-key-levels').checked?['D1','W1'].flatMap(frame=>{const history=structureHistories.get(structureKey(frame)),bar=history?.candles?.at(-1);return bar?[{label:frame==='D1'?'Previous day high':'Previous week high',level:bar.high},{label:frame==='D1'?'Previous day low':'Previous week low',level:bar.low}]:[];}):[];
+    if(el('analysis-key-levels').checked&&keyLevels.length<4)el('analysis-context').textContent+=' Previous broker day/week history loading or unavailable.';
+    const key=JSON.stringify([analysisPreferenceKey,tf,n,showStructure,showKeyLevels,result,keyLevels]);if(key===analysisRenderKey)return;analysisRenderKey=key;
+    for(const line of analysisLines)main.removePriceLine(line);analysisLines=[];analysisSelection=null;el('analysis-condition').disabled=true;
+    el('analysis-inspect').textContent='Select a level or event to inspect it. Historical breaks are context, not fresh entry signals.';
+    const levels=result?.levels||[],events=(result?.events||[]).slice(-8),swings=(result?.swings||[]).slice(-8);
+    analysisMarkerItems.clear();
+    events.forEach((e,i)=>analysisMarkerItems.set('analysis:'+i,{rule:e.type+(e.direction===1?'_UP':'_DOWN'),level:e.level,time:e.candle.time,historical:true,label:C.rules[e.type+(e.direction===1?'_UP':'_DOWN')]}));
+    const markers=[...swings.slice(-4).map(p=>({time:p.confirmed,position:p.kind==='high'?'aboveBar':'belowBar',color:'#97abc6',shape:'circle',text:p.kind==='high'?'SH':'SL'})),...events.map((e,i)=>({id:'analysis:'+i,time:e.candle.time,position:e.direction===1?'belowBar':'aboveBar',color:e.direction===1?'#70e4c2':'#ef8798',shape:e.direction===1?'arrowUp':'arrowDown',text:`${e.direction===1?'↑':'↓'} ${e.type}`})).slice(-4)].sort((a,b)=>a.time-b.time);
+    if(!analysisMarkers&&L.createSeriesMarkers)analysisMarkers=L.createSeriesMarkers(main,[],{autoScale:false});analysisMarkers?.setMarkers(markers);
+    el('analysis-levels').replaceChildren(...levels.map(item=>{const button=text('button',`${C.rules[item.rule]} · ${format(item.level)} · tracking`);button.type='button';button.onclick=()=>inspectAnalysis(item);analysisLines.push(main.createPriceLine({price:item.level,color:item.rule.endsWith('UP')?'#70e4c2':'#b7a2ef',lineWidth:1,lineStyle:L.LineStyle.Dashed,axisLabelVisible:true,title:`${C.rules[item.rule]} · tracking`}));return button;}));
+    for(const item of keyLevels){el('analysis-levels').append(text('span',`${item.label} · ${format(item.level)}`,'terminal-key-level-value'));analysisLines.push(main.createPriceLine({price:item.level,color:'#bca574',lineWidth:1,lineStyle:L.LineStyle.Dotted,axisLabelVisible:true,title:item.label+' · broker candles'}));}
+    if(showStructure&&!levels.length)el('analysis-levels').append(text('span','No eligible unbroken level yet.','terminal-muted'));
+    el('analysis-events').replaceChildren(...[...events].reverse().map(event=>{const rule=event.type+(event.direction===1?'_UP':'_DOWN'),item={rule,level:event.level,time:event.candle.time,historical:true,label:C.rules[rule]};const button=text('button',`${item.label} · ${format(item.level)} · ${new Date(item.time*1000).toLocaleString()}`);button.type='button';button.onclick=()=>inspectAnalysis(item);return button;}));
+    if(!events.length)el('analysis-events').append(text('p','No confirmed BOS/MS in loaded history.','terminal-muted'));
+  }
+  for(const name of ['analysis-enabled','analysis-sensitivity','analysis-higher','analysis-key-levels'])el(name).onchange=()=>{analysisPreferences(true);analysisRenderKey='';renderAnalysis();loadStructureDrafts();};
+  el('analysis-hide').onclick=()=>{el('analysis-enabled').checked=false;el('analysis-key-levels').checked=false;analysisPreferences(true);clearAnalysis();};
+  el('analysis-position').onclick=()=>{el('analysis-menu').open=false;setTool('long-position');status('Click the chart to place a Long measurement. Drag its stop and target handles to compare risk / reward. Choose Short in the drawing toolbar for a sell measurement.');};
+  el('analysis-condition').onclick=()=>{
+    if(!analysisSelection||!C.frames.includes(el('timeframe').value))return;
+    const item=analysisSelection;restoreConditions();
+    const row=conditionRow({rule:item.rule,mode:'CANDLE',timeframe:el('timeframe').value,sensitivity:Number(el('analysis-sensitivity').value),visible:true});
+    selectSetupTab('conditions');selectCondition(row);openSetupBuilder('conditions');
+    status('Structure condition added to your draft. It watches future breaks; review before explicitly starting.');
+  };
+
   let conditionRun=null,conditionBusy=false,conditionDraftScope='',conditionFinished='',conditionLastResult='',conditionApplied=null,conditionDraftValid=true;
   const conditionMessage=message=>{if(el('condition-status').textContent!==message)el('condition-status').textContent=message;const phase=serverMonitorActive()?(serverMonitor.phase==='review'?'Review':serverMonitor.phase==='paused'?'Paused':serverMonitor.phase==='resuming'?'Checking restart':'Running'):serverMonitor?.phase==='saved'?'Saved':serverMonitor?.phase==='stopped'&&serverMonitor.interruption?.enabled?'Interrupted':conditionFinished?(conditionFinished.startsWith('Invalidated')?'Invalidated':conditionFinished.startsWith('Skipped')?'Skipped':'Finished'):conditionBusy?'Finishing':message.startsWith('Stopped')?'Stopped':'Draft';el('setup-phase').textContent=phase;el('setup-phase').dataset.phase=phase.toLowerCase();el('condition-stop').disabled=!serverMonitorActive()&&!conditionBusy;el('setup-new').disabled=conditionBusy||submitting||reviewing||closing;};
   const conditionStorage=()=>`tradetrace.conditions.v1:${scope}:${el('symbol').value}`;
@@ -928,7 +998,7 @@
   const structureKey=tf=>JSON.stringify([scope,el('symbol').value,tf]);
   function rememberStructureHistory(tf,data){
     const key=structureKey(tf),candles=data.bars.slice(0,-1).map(b=>({time:b[0]/1000,open:b[1],high:b[2],low:b[3],close:b[4]}));
-    const prior=structureHistories.get(key);if(prior?.last===candles.at(-1)?.time){prior.fetched=Date.now();prior.formingTime=data.bars.at(-1)?.[0]/1000;prior.quoteTime=data.quote_time;return;}
+    const prior=structureHistories.get(key);if(prior?.last===candles.at(-1)?.time&&JSON.stringify(prior.candles)===JSON.stringify(candles)){prior.fetched=Date.now();prior.formingTime=data.bars.at(-1)?.[0]/1000;prior.quoteTime=data.quote_time;return;}
     structureHistories.set(key,{candles,last:candles.at(-1)?.time,formingTime:data.bars.at(-1)?.[0]/1000,quoteTime:data.quote_time,fetched:Date.now(),analyses:new Map()});
     if(structureHistories.size>40)structureHistories.delete(structureHistories.keys().next().value);
   }
@@ -943,13 +1013,15 @@
     if(!market)return;
     const guard=readInvalidation(),frames=conditionRows().filter(row=>C.structure(row.rule)).map(row=>row.timeframe);if(guard.enabled&&guard.source==='SWING')frames.push(guard.timeframe);
     if(serverMonitor?.scope===scope&&serverMonitor.symbol===el('symbol').value&&serverMonitor.phase==='running'){const active=serverMonitor.rows[serverMonitor.applied.index];if(active?.mode==='CANDLE')frames.push(active.timeframe);}
+    if(el('analysis-enabled').checked)frames.push(el('analysis-higher').value);
+    if(el('analysis-key-levels').checked)frames.push('D1','W1');
     for(const tf of new Set(frames)){
       if(tf===el('timeframe').value)continue;
       const key=structureKey(tf);if(structureRequests.has(key)||Date.now()-(structureHistories.get(key)?.fetched||0)<1500)continue;
       const requestScope=scope,symbol=el('symbol').value;structureRequests.set(key,true);
       call('terminal/market',{symbol,timeframe:tf}).then(data=>{
         if(scope!==requestScope||el('symbol').value!==symbol||JSON.stringify([data.server,data.account])!==scope)return;
-        rememberStructureHistory(tf,data);renderConditionComparison();primitive?.update();
+        rememberStructureHistory(tf,data);renderAnalysis();renderConditionComparison();primitive?.update();
       }).catch(()=>{if(scope===requestScope&&el('symbol').value===symbol)structureHistories.set(key,{error:'Completed candles unavailable; check broker history',fetched:Date.now()});}).finally(()=>structureRequests.delete(key));
     }
   }
@@ -2111,7 +2183,7 @@
 })();
 
 // Native disclosure menus preserve keyboard navigation and existing control handlers.
-(()=>{const menus=[document.getElementById('terminal-tools-menu'),document.getElementById('terminal-chart-options')].filter(Boolean);
+(()=>{const menus=[document.getElementById('terminal-tools-menu'),document.getElementById('terminal-chart-options'),document.getElementById('terminal-analysis-menu')].filter(Boolean);
 const close=(menu,focus=false)=>{menu.open=false;if(focus)menu.querySelector('summary').focus();};
 document.addEventListener('click',event=>{for(const menu of menus){if(!menu.open)continue;if(!menu.contains(event.target))close(menu);else if(menu.id==='terminal-tools-menu'&&event.target.closest('button'))close(menu);}});
 document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;for(const menu of menus)if(menu.open){close(menu,true);event.preventDefault();}});

@@ -94,6 +94,16 @@
     if(![entry,target,stop,risk,reward].every(Number.isFinite)||Math.min(entry,target,stop,risk,reward)<=0)return null;
     return {side:direction===1?'BUY':'SELL',entry,target,stop,risk,reward,ratio:reward/risk,riskPercent:risk/entry*100,rewardPercent:reward/entry*100};
   }
-  const api={values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
+  function structureAnalysis(Conditions, candles, sensitivity=2) {
+    const model=new Conditions.Structure(sensitivity),events=[],swings=new Map();
+    for(const candle of candles){
+      events.push(...model.push(candle));
+      const pivot=model.lastPivot;
+      if(pivot&&!swings.has(pivot.time))swings.set(pivot.time,{...pivot});
+    }
+    const rules=model.bias===1?['BOS_UP','MS_DOWN']:model.bias===-1?['BOS_DOWN','MS_UP']:[];
+    return {bias:model.bias,count:model.count,events,swings:[...swings.values()],levels:rules.map(rule=>({rule,...model.snapshot(rule)})).filter(item=>item.level&&!item.broken)};
+  }
+  const api={structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalAnalysis=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

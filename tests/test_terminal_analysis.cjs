@@ -74,3 +74,17 @@ assert.equal(A.positionMetrics({...longPlan,c:{price:110}}),null);
 assert.equal(A.positionMetrics({...longPlan,a:{price:Infinity}}),null);
 assert.equal(A.positionMetrics({...longPlan,c:{price:100}}),null);
 console.log('Long / short risk-reward checks passed');
+
+const C=require('../static/terminal-conditions.js');
+const candles=Array.from({length:240},(_,i)=>{const close=100+i*.07+Math.sin(i*.55)*3;return {time:1700000000+i*300,open:close-.1,high:close+.4,low:close-.5,close};});
+for(const n of [1,2,3,5]){
+ const model=new C.Structure(n),events=[];
+ for(let i=0;i<candles.length;i++){
+  events.push(...model.push(candles[i]));const actual=A.structureAnalysis(C,candles.slice(0,i+1),n);
+  assert.equal(actual.bias,model.bias);assert.deepEqual(actual.events,events,'overlay must exactly match condition detector at each historical prefix');
+  for(const pivot of actual.swings)assert.ok(pivot.confirmed>=pivot.time+n*300,'never mark an unconfirmed swing');
+  for(const event of actual.events)assert.ok(event.candle.time<=candles[i].time);
+ }
+ assert.ok(events.length>0,'fixture must exercise BOS/MS events');
+}
+console.log('Chart structure checks passed: exact shared detector parity, historical prefixes, swing confirmation delays.');
