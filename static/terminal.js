@@ -2109,3 +2109,11 @@
   }
   el('backtest-attempt-filter').onchange=()=>{backtestAttemptPage=0;renderBacktestAttempts();};el('backtest-attempt-prev').onclick=()=>{backtestAttemptPage=Math.max(0,backtestAttemptPage-1);renderBacktestAttempts();};el('backtest-attempt-next').onclick=()=>{backtestAttemptPage++;renderBacktestAttempts();};el('backtest-chart-fit').onclick=()=>backtestChart?.timeScale().fitContent();
 })();
+
+// Native disclosure menus preserve keyboard navigation and existing control handlers.
+(()=>{const menus=[document.getElementById('terminal-tools-menu'),document.getElementById('terminal-chart-options')].filter(Boolean);
+const close=(menu,focus=false)=>{menu.open=false;if(focus)menu.querySelector('summary').focus();};
+document.addEventListener('click',event=>{for(const menu of menus){if(!menu.open)continue;if(!menu.contains(event.target))close(menu);else if(menu.id==='terminal-tools-menu'&&event.target.closest('button'))close(menu);}});
+document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;for(const menu of menus)if(menu.open){close(menu,true);event.preventDefault();}});
+menus.forEach(menu=>menu.addEventListener('toggle',()=>{if(menu.open)menus.filter(other=>other!==menu).forEach(other=>close(other));}));
+})();
