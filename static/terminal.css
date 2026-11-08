@@ -299,3 +299,13 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .terminal-analysis-strip{cursor:pointer}#terminal-analysis-details-toggle{display:flex;align-items:center;gap:6px;background:transparent;border-color:transparent;text-align:left;white-space:nowrap}#terminal-analysis-details-toggle:hover{background:#20344a;border-color:#3c5570}#terminal-analysis-details-toggle:focus-visible{outline:2px solid #70e4c2;outline-offset:2px}#terminal-analysis-details-icon{color:#92b7d8}#terminal-analysis-hide{margin-right:4px}@media(max-width:650px){#terminal-analysis-details-toggle{flex:1;min-width:0;white-space:normal}#terminal-analysis-details-toggle strong{font-size:10px}}
 
 #terminal-analysis-levels button[aria-pressed=true]{border-color:#ffe08a;color:#ffe08a;background:#34301d}
+
+#terminal-snap[aria-pressed=true]{color:#70e4c2;background:#19372f}#terminal-analysis-frames:not([hidden]){display:flex;gap:4px;flex:0 0 auto}#terminal-analysis-frames button{white-space:nowrap;color:#a9c6e8}#terminal-analysis-frames button[aria-pressed=true]{border-color:#70e4c2;color:#70e4c2}@media(max-width:650px){#terminal-analysis-frames{order:4}#terminal-analysis-frames button{padding:4px 6px!important}}
+
+@media(max-width:650px){#terminal-analysis-frames:not([hidden]){flex:1 0 100%;min-width:0;overflow:auto;scrollbar-width:thin}#terminal-analysis-frames button{flex:0 0 auto}}
+
+.terminal-drawing-style{flex:0 0 auto;display:flex;align-items:center;margin:0}.terminal-drawing-style .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.terminal-drawing-style select{width:104px;font-size:10px;padding:7px 6px;cursor:pointer}
+
+#terminal-line-text-dialog{width:min(420px,calc(100vw - 32px));max-height:80dvh;padding:20px;background:#142233;border:1px solid #415770;border-radius:9px;color:#dce8f5}#terminal-line-text-dialog::backdrop{background:#0008}#terminal-line-text-form label{display:grid;gap:8px;font-size:12px}#terminal-line-text-input{width:100%;box-sizing:border-box}#terminal-line-text-form>div{display:flex;gap:8px;margin-top:15px}#terminal-line-text-form p{font-size:11px;line-height:1.5}
+
+#terminal-chart-options .terminal-broker-visibility{display:flex;align-items:flex-start;gap:8px;line-height:1.5}#terminal-chart-options .terminal-broker-visibility input{flex:0 0 14px;width:14px;height:14px;margin:2px 0 0;padding:0}

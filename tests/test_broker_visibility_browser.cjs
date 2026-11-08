@@ -1,0 +1,28 @@
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),{spawn}=require('node:child_process'),playwright=require('playwright');
+const root=path.resolve(__dirname,'..'),port=18912,url=`http://127.0.0.1:${port}`;
+const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_server.py','--port',String(port)],{cwd:root,env:{...process.env,TRADETRACE_TEST_EXTERNAL:'1'},windowsHide:true,stdio:['ignore','pipe','pipe']});let browser;
+(async()=>{
+ await new Promise((resolve,reject)=>{server.stdout.on('data',s=>{if(s.toString().includes('http://'))resolve();});server.stderr.on('data',s=>process.stderr.write(s));server.on('error',reject);setTimeout(()=>reject(Error('Fixture startup timeout')),15000).unref();});
+ const executablePath=['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(p=>fs.existsSync(p));
+ browser=await playwright.chromium.launch({headless:true,executablePath,args:['--disable-gpu']});const context=await browser.newContext({viewport:{width:1440,height:1100}}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+
+ await context.addInitScript(()=>localStorage.setItem('tradetrace.last-view','terminal'));await page.goto(url);await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
+ const token=await page.locator('meta[name=replay-token]').getAttribute('content');
+
+ const positions=[{ticket:'111',symbol:'EURUSD',type:0,volume:.01,price_open:1.1026,price_current:1.103,sl:1.1020,tp:1.1036,profit:4},{ticket:'222',symbol:'EURUSD',type:1,volume:.01,price_open:1.1032,price_current:1.103,sl:1.1038,tp:1.1022,profit:2}],orders=[{ticket:'333',symbol:'EURUSD',type:2,volume:.01,price:1.1023,sl:1.1014,tp:1.104}];
+ const feed=async(body={})=>{const response=await context.request.post(url+'/api/test/feed',{headers:{'X-Replay-Token':token},data:body});return response.json();};await feed({positions,orders});
+ await page.locator('[data-show-broker="position:111"]').waitFor();assert.equal(await page.locator('.terminal-broker-label').count(),0,'no unsolicited broker labels');assert.equal(await page.locator('#terminal-show-broker-levels').isChecked(),false);
+ await page.locator('[data-show-broker="position:111"]').click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===1);assert.ok((await page.locator('.terminal-broker-label').textContent()).includes('#111'));assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false,'show is read-only');
+ await page.locator('[data-show-broker="position:111"]').filter({hasText:'Hide on chart'}).click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===0);
+ await page.locator('#terminal-tab-pending').click();await page.locator('[data-show-broker="order:333"]').click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===1);assert.ok((await page.locator('.terminal-broker-label').textContent()).includes('#333'));
+ await page.locator('#terminal-broker-focus-clear').click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===0);
+ await page.locator('#terminal-chart-options > summary').click();await page.locator('#terminal-show-broker-levels').check();await page.keyboard.press('Escape');await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===3);
+ await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===3);assert.equal(await page.locator('#terminal-show-broker-levels').isChecked(),true);
+ await page.locator('#terminal-chart-options > summary').click();await page.locator('#terminal-show-broker-levels').uncheck();await page.keyboard.press('Escape');await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===0);
+ await page.evaluate(()=>{const original=window.TerminalAnalysis.snapCandle;window.TerminalAnalysis.snapCandle=(...args)=>{window.__visibilitySnap=args;return original(...args);};});await page.locator('#terminal-snap').click();await page.locator('[data-drawing=level]').click();await page.locator('#terminal-chart').click({position:{x:300,y:100}});await page.locator('#terminal-undo').click();
+ for(const price of [1.1020,1.1023]){const y=await page.evaluate(value=>window.__visibilitySnap[5](value),price);await page.locator('#terminal-chart').click({position:{x:400,y}});assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false,'hidden broker levels do not intercept chart clicks');}
+ await page.locator('#terminal-tab-open').click();await page.locator('[data-edit-position="111"]').click();await page.waitForFunction(()=>!document.getElementById('terminal-ticket-editing').hidden);assert.equal(await page.locator('.terminal-broker-label').count(),1,'explicit edit displays that position');
+ await page.locator('#terminal-broker-focus-clear').click();assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false);await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===0);
+ const result=await feed();assert.equal(result.sent,0);assert.equal(result.previews,0);assert.deepEqual(errors,[]);
+ console.log('Broker visibility browser passed: default hidden, selected position/pending only, show-all opt-in persistence, explicit edit and hide; no order submissions.');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await browser?.close();server.kill();});

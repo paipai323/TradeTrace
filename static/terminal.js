@@ -203,8 +203,8 @@
   function renderBrokerHandles(size){
     const items=[];
     if(market&&bars.length){
-      for(const position of market.positions||[])if(position.symbol===el('symbol').value)items.push({key:'position:'+position.ticket,kind:'position',item:position,price:position.price_open,color:'#78a7ff'});
-      for(const order of market.orders||[])if(order.symbol===el('symbol').value)items.push({key:'order:'+order.ticket,kind:'order',item:order,price:order.price,color:'#e4bd70'});
+      for(const position of market.positions||[])if(position.symbol===el('symbol').value&&brokerLevelVisible('position',position))items.push({key:'position:'+position.ticket,kind:'position',item:position,price:position.price_open,color:'#78a7ff'});
+      for(const order of market.orders||[])if(order.symbol===el('symbol').value&&brokerLevelVisible('order',order))items.push({key:'order:'+order.ticket,kind:'order',item:order,price:order.price,color:'#e4bd70'});
     }
     const keep=new Set(items.map(item=>item.key));for(const [key,node] of brokerHandleNodes)if(!keep.has(key)){node.remove();brokerHandleNodes.delete(key);}
     const placed=[];
@@ -326,7 +326,7 @@
   function pendingLevelHit(p){
     if(!market)return null;
     for(const order of [...(market.orders||[])].reverse()){
-      if(order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type))continue;
+      if(order.symbol!==el('symbol').value||!brokerLevelVisible('order',order)||![2,3,4,5].includes(order.type))continue;
       for(const [key,field] of [['price','order-price'],['sl','sl'],['tp','tp']])if(order[key]>0&&Math.abs(main.priceToCoordinate(order[key])-p.y)<=6)return {order,field};
     }return null;
   }
@@ -360,7 +360,9 @@
   const drawingHistory=new Map();
   function drawingEdits(){const key=drawingKey();if(!drawingHistory.has(key))drawingHistory.set(key,{undo:[],redo:[]});return drawingHistory.get(key);}
   function updateDrawingActions(){
-    const edits=drawingEdits(),item=currentDrawings()[selectedDrawing];el('undo').disabled=!edits.undo.length;el('redo').disabled=!edits.redo.length;
+    const edits=drawingEdits(),item=currentDrawings()[selectedDrawing];
+    el('line-text').disabled=!item||!!item.locked||!['level','trend'].includes(item.type);
+    el('drawing-style').disabled=!!item&&(!!item.locked||!['level','trend'].includes(item.type));el('drawing-style').value=item?(item.style||'DEFAULT'):(saved.drawingStyle||'DEFAULT');el('undo').disabled=!edits.undo.length;el('redo').disabled=!edits.redo.length;
     el('lock-drawing').disabled=!item;el('lock-drawing').title=item?.locked?'Unlock selected drawing':'Lock selected drawing';el('lock-drawing').setAttribute('aria-pressed',String(!!item?.locked));el('lock-drawing').querySelector('small').textContent=item?.locked?'Unlock':'Lock';el('delete-drawing').disabled=!item||!!item.locked;
     for(const input of el('plan-form').querySelectorAll('input,button'))input.disabled=!!item?.locked;
   }
@@ -376,15 +378,42 @@
   function hideDrawingMenu(){el('drawing-menu').hidden=true;}
   function showDrawingMenu(x,y){
     const item=currentDrawings()[selectedDrawing];if(!item)return;const menu=el('drawing-menu');menu.hidden=false;
-    menu.querySelector('[data-drawing-action=edit]').disabled=!isPosition(item)||!!item.locked;menu.querySelector('[data-drawing-action=lock]').textContent=item.locked?'Unlock':'Lock';menu.querySelector('[data-drawing-action=delete]').disabled=!!item.locked;
+    menu.querySelector('[data-drawing-action=text]').disabled=!!item.locked||!['level','trend'].includes(item.type);menu.querySelector('[data-drawing-action=edit]').disabled=!isPosition(item)||!!item.locked;menu.querySelector('[data-drawing-action=lock]').textContent=item.locked?'Unlock':'Lock';menu.querySelector('[data-drawing-action=delete]').disabled=!!item.locked;
     const bounds=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(innerWidth-bounds.width-8,x))+'px';menu.style.top=Math.max(8,Math.min(innerHeight-bounds.height-8,y))+'px';menu.querySelector('button:not(:disabled)').focus();
   }
-  el('drawing-menu').onclick=event=>{const action=event.target.closest('[data-drawing-action]')?.dataset.drawingAction;if(!action)return;hideDrawingMenu();if(action==='lock')toggleDrawingLock();if(action==='duplicate')duplicateDrawing();if(action==='delete')removeSelectedDrawing();if(action==='edit'&&isPosition(currentDrawings()[selectedDrawing])){el('plan-details').open=true;el('plan-entry').focus();}};
+  el('drawing-menu').onclick=event=>{const action=event.target.closest('[data-drawing-action]')?.dataset.drawingAction;if(!action)return;hideDrawingMenu();if(action==='lock')toggleDrawingLock();if(action==='text')openLineText();if(action==='duplicate')duplicateDrawing();if(action==='delete')removeSelectedDrawing();if(action==='edit'&&isPosition(currentDrawings()[selectedDrawing])){el('plan-details').open=true;el('plan-entry').focus();}};
   document.addEventListener('pointerdown',event=>{if(!el('drawing-menu').contains(event.target))hideDrawingMenu();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!el('drawing-menu').hidden){hideDrawingMenu();el('chart').focus();event.preventDefault();}if(!el('drawing-menu').hidden&&['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();const buttons=[...el('drawing-menu').querySelectorAll('button:not(:disabled)')],index=buttons.indexOf(document.activeElement),next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;buttons[next].focus();}});
   window.addEventListener('resize',hideDrawingMenu);document.addEventListener('scroll',hideDrawingMenu,true);
   el('chart').addEventListener('contextmenu',event=>{if(!market||tool!=='cursor')return;const hit=drawingHit(pointerPoint(event));if(!hit){hideDrawingMenu();return;}event.preventDefault();selectDrawing(hit.index);showDrawingMenu(event.clientX,event.clientY);});
   el('chart').addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){if(selectedDrawing<0)return;event.preventDefault();const box=el('chart').getBoundingClientRect();showDrawingMenu(box.x+20,box.y+20);}});
+  let lineTextTarget=null;
+  function openLineText(){
+    const item=currentDrawings()[selectedDrawing];if(!item||item.locked||!['level','trend'].includes(item.type))return;
+    lineTextTarget={key:drawingKey(),index:selectedDrawing};el('line-text-input').value=typeof item.text==='string'?item.text:'';
+    el('line-text-dialog').showModal();el('line-text-input').focus();el('line-text-input').select();
+  }
+  el('line-text').onclick=openLineText;
+  el('line-text-cancel').onclick=()=>el('line-text-dialog').close();
+  el('line-text-form').onsubmit=event=>{
+    event.preventDefault();const target=lineTextTarget,item=target?.key===drawingKey()?currentDrawings()[target.index]:null;
+    if(!item||item.locked||!['level','trend'].includes(item.type)){el('line-text-dialog').close();return;}
+    const value=el('line-text-input').value.trim().slice(0,120);
+    if((item.text||'')!==value){recordDrawingEdit();if(value)item.text=value;else delete item.text;persist();primitive?.update();}
+    el('line-text-dialog').close();
+  };
+  el('drawing-style').onchange=()=>{
+    const value=el('drawing-style').value,item=currentDrawings()[selectedDrawing];
+    if(item){if(item.locked||!['level','trend'].includes(item.type))return;if((item.style||'DEFAULT')===value)return;recordDrawingEdit();if(value==='DEFAULT')delete item.style;else item.style=value;primitive?.update();}
+    else saved.drawingStyle=value;
+    persist();updateDrawingActions();
+  };
+  el('snap').setAttribute('aria-pressed',String(saved.snapDrawings===true));
+  el('snap').onclick=()=>{saved.snapDrawings=!saved.snapDrawings;el('snap').setAttribute('aria-pressed',String(saved.snapDrawings));persist();};
+  function snapDrawingPoint(x,y,logical,event){
+    if(!saved.snapDrawings||event.altKey)return null;
+    return A.snapCandle(bars,logical,x,y,index=>chart.timeScale().logicalToCoordinate(index),price=>main.priceToCoordinate(price));
+  }
   function currentDrawings(){return safeList(state.drawings[drawingKey()]);}
   const drawingPoint=p=>({x:A.timeToCoordinate(bars,p.time,intervalSeconds(),index=>chart.timeScale().logicalToCoordinate(index)),y:main.priceToCoordinate(p.price)});
   const isPosition=item=>['long-position','short-position'].includes(item?.type);
@@ -468,9 +497,9 @@
     for(const [drawingIndex,item] of currentDrawings().entries()){
       if(!item?.a)continue;const a=point(item.a),b=item.b?point(item.b):null;
       const selected=drawingIndex===selectedDrawing;
-      if(a.y===null)continue;ctx.lineWidth=selected?2.5:1.3;ctx.strokeStyle=selected?'#70e4c2':'#e4bd70';ctx.fillStyle=ctx.strokeStyle;ctx.setLineDash([]);
+      if(a.y===null)continue;ctx.lineWidth=selected?2.5:1.3;ctx.strokeStyle=selected?'#70e4c2':'#e4bd70';ctx.fillStyle=ctx.strokeStyle;ctx.setLineDash([]);ctx.lineCap='butt';
       const horizontal=(y,label)=>{ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(size.width,y);ctx.stroke();ctx.fillText(label,8,y-5);};
-      if(item.type==='level'){ctx.setLineDash([5,4]);horizontal(a.y,item.a.price.toFixed(market?.digits??5));}
+      if(item.type==='level'){const style=A.drawingLineStyle(item);ctx.setLineDash(style.dash);ctx.lineCap=style.cap;horizontal(a.y,item.a.price.toFixed(market?.digits??5)+(typeof item.text==='string'&&item.text?' · '+item.text:''));}
       else if(isPosition(item)&&b&&a.x!==null&&b.x!==null){
         const metrics=A.positionMetrics(item),c=point(item.c);if(!metrics||![a.y,b.y,c.y].every(Number.isFinite))continue;
         const x=Math.min(a.x,b.x),width=Math.abs(b.x-a.x);
@@ -484,7 +513,7 @@
         label(`${metrics.side==='BUY'?'Long':'Short'} · R/R ${metrics.ratio.toFixed(2)} · ${item.volume||.01} lots${selected&&Number.isFinite(planEstimate?.mark_to_market)?' · Est. P&L '+planEstimate.mark_to_market.toFixed(2)+' '+planEstimate.currency:''}`,a.y-9,'#31465c');
       }
       else if(b&&a.x!==null&&b.x!==null&&b.y!==null){
-        if(item.type==='trend'){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}
+        if(item.type==='trend'){const style=A.drawingLineStyle(item);ctx.setLineDash(style.dash);ctx.lineCap=style.cap;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();if(typeof item.text==='string'&&item.text){const label=item.text.slice(0,120),width=ctx.measureText(label).width,x=Math.max(5,Math.min(size.width-width-5,(a.x+b.x-width)/2)),y=Math.max(14,Math.min(size.height-5,(a.y+b.y)/2-8));ctx.fillText(label,x,y,Math.max(1,size.width-10));}}
         if(item.type==='rectangle'){const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y),w=Math.abs(a.x-b.x),h=Math.abs(a.y-b.y);ctx.fillStyle='rgba(228,189,112,.10)';ctx.fillRect(x,y,w,h);ctx.strokeRect(x,y,w,h);}
         if(item.type==='fib')for(const ratio of [0,.236,.382,.5,.618,.786,1]){const y=a.y+(b.y-a.y)*ratio;ctx.strokeStyle=ratio===.5||ratio===.618?'#70e4c2':'#8a9cb6';ctx.beginPath();ctx.moveTo(Math.min(a.x,b.x),y);ctx.lineTo(Math.max(a.x,b.x),y);ctx.stroke();ctx.fillStyle=ctx.strokeStyle;ctx.fillText(`${ratio} · ${(item.a.price+(item.b.price-item.a.price)*ratio).toFixed(market?.digits??5)}`,Math.min(a.x,b.x)+5,y-4);}
       }
@@ -498,7 +527,7 @@
     const range=visibleDrawingRange();chart?.remove();analysisMarkers=null;analysisLines=[];analysisRenderKey='';chartReviewLines=[];chartReviewLineKey='';priceLines=[];selectedPriceLines=[];draftPriceLines=[];overlays={};
     chart=L.createChart(el('chart'),{autoSize:true,layout:{background:{type:L.ColorType.Solid,color:'#0d1420'},textColor:'#8e9eb4',fontFamily:'Segoe UI, Arial',fontSize:11,attributionLogo:true,panes:{separatorColor:'#263143',separatorHoverColor:'#415671',enableResize:true}},grid:{vertLines:{color:'#192335'},horzLines:{color:'#192335'}},rightPriceScale:{borderColor:'#29364b',minimumWidth:74},timeScale:{borderColor:'#29364b',timeVisible:true,secondsVisible:el('timeframe').value.startsWith('S'),rightOffset:8,barSpacing:7},crosshair:{mode:L.CrosshairMode.Normal},localization:{locale:'en-US'}});
     const priceFormat={type:'price',precision:market?.digits??5,minMove:market?.tick_size||10**-(market?.digits??5)};
-    chart.subscribeClick(event=>{const item=analysisMarkerItems.get(event.hoveredObjectId);if(item&&tool==='cursor')inspectAnalysis(item);});
+    chart.subscribeClick(event=>{const item=analysisMarkerItems.get(event.hoveredObjectId);if(item&&tool==='cursor'){if(item.historical)jumpAnalysisEvent(item);else inspectAnalysis(item);}});
     main=chart.addSeries(el('style').value==='line'?L.LineSeries:L.CandlestickSeries,el('style').value==='line'?{color:'#78a7ff',lineWidth:2,priceFormat}:{upColor:'#43c9a0',downColor:'#ef7385',wickUpColor:'#43c9a0',wickDownColor:'#ef7385',borderVisible:false,priceFormat});
     const line=(name,color,pane=0,title=name)=>{overlays[name]=chart.addSeries(L.LineSeries,{color,lineWidth:1,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,title,priceFormat:pane===0?priceFormat:{type:'price',precision:name==='rsi'?2:6,minMove:name==='rsi'?.01:.000001}},pane);};
     if(el('sma').checked)line('sma','#e4bd70',0,'SMA 20');if(el('ema').checked)line('ema','#a994ef',0,'EMA 50');
@@ -516,14 +545,16 @@
       const rect=el('chart').getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top,size=chart.paneSize(0);
       if(x<0||y<0||x>size.width||y>size.height)return;
       const logical=chart.timeScale().coordinateToLogical(x),time=logical===null?null:drawingTime(logical);
-      const price=main.coordinateToPrice(y);if(typeof time!=='number'||price===null)return;
-      const p={time,price},list=currentDrawings(),before=structuredClone(currentDrawings());
+      const rawPrice=main.coordinateToPrice(y);if(typeof time!=='number'||rawPrice===null)return;
+      const snapped=snapDrawingPoint(x,y,logical,event),price=snapped?.price??rawPrice;
+      const p={time:snapped?.time??time,price},list=currentDrawings(),before=structuredClone(currentDrawings());
       if(isPosition({type:tool})){
         const direction=tool==='long-position'?1:-1,span=Math.abs(main.coordinateToPrice(0)-main.coordinateToPrice(size.height)),risk=Math.min(p.price*.25,Math.max(span*.1,(market.tick_size||.00001)*10));
-        const item={type:tool,a:{time,price:planPrice(price)},b:{time:drawingTime(logical+25),price:planPrice(price+direction*risk*2)},c:{time,price:planPrice(price-direction*risk)},volume:Number(el('volume').value)||market.volume_min};
+        const item={type:tool,a:{time:p.time,price:planPrice(price)},b:{time:drawingTime(logical+25),price:planPrice(price+direction*risk*2)},c:{time,price:planPrice(price-direction*risk)},volume:Number(el('volume').value)||market.volume_min};
         if(!A.positionMetrics(item)){el('tool-hint').textContent='Choose a positive entry price with room for stop and target.';return;}list.push(item);
       }
-      else if(tool==='level')list.push({type:tool,a:p});else if(!pending){pending=p;primitive.update();el('tool-hint').textContent='Choose the second anchor · Escape cancels';return;}else{list.push({type:tool,a:pending,b:p});pending=null;}
+      else if(tool==='level')list.push({type:tool,a:p});else if(!pending){pending=p;primitive.update();el('tool-hint').textContent='Choose the second anchor · Escape cancels';return;}else{if(tool==='horizontal'&&p.time===pending.time){el('tool-hint').textContent='Choose a different end point to set the segment width.';return;}list.push(tool==='horizontal'?{type:'trend',horizontal:true,a:pending,b:{time:p.time,price:pending.price}}:{type:tool,a:pending,b:p});pending=null;}
+      if(['level','trend'].includes(list.at(-1)?.type)&&['SOLID','DASHED','DOTTED'].includes(saved.drawingStyle))list.at(-1).style=saved.drawingStyle;
       recordDrawingEdit(before);state.drawings[drawingKey()]=list;persist();setTool('cursor');selectDrawing(list.length-1);primitive.update();
     };
     const showIndicatorValues=event=>{
@@ -538,9 +569,23 @@
     let saveTimer;chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{clearTimeout(saveTimer);saveTimer=setTimeout(()=>{if(market&&lastChartKey===workspaceKey()){const visible=visibleDrawingRange();if(visible){state.views[workspaceKey()]=visible;persist();}}},300);});
     if(bars.length)renderMarket(range);
   }
+  let selectedBrokerLevel=null;
+  function brokerLevelVisible(kind,item){
+    if(el('show-broker-levels').checked)return true;
+    if(selectedBrokerLevel?.scope===scope&&selectedBrokerLevel.symbol===item.symbol&&selectedBrokerLevel.kind===kind&&selectedBrokerLevel.ticket===String(item.ticket))return true;
+    if(kind==='position'&&String(editingPosition?.ticket)===String(item.ticket)||kind==='order'&&String(editingOrder?.ticket)===String(item.ticket))return true;
+    const focus=focusedBrokerTicket();return !!focus&&focus.run.scope===scope&&String(item.ticket)===(kind==='position'?focus.position:focus.order);
+  }
+  function brokerChartButton(kind,item){
+    const chosen=selectedBrokerLevel?.scope===scope&&selectedBrokerLevel.kind===kind&&selectedBrokerLevel.ticket===String(item.ticket),button=text('button',chosen?'Hide on chart':'Show on chart');
+    button.type='button';button.dataset.showBroker=kind+':'+item.ticket;button.setAttribute('aria-pressed',String(chosen));button.disabled=item.symbol!==el('symbol').value;
+    button.onclick=()=>{selectedBrokerLevel=chosen?null:{scope,symbol:item.symbol,kind,ticket:String(item.ticket)};focusedBrokerSetupId='';el('show-broker-levels').checked=false;saved.showBrokerLevels=false;if(market)renderMarket();persist();refresh();};return button;
+  }
+  el('show-broker-levels').checked=saved.showBrokerLevels===true;
+  el('show-broker-levels').onchange=()=>{saved.showBrokerLevels=el('show-broker-levels').checked;selectedBrokerLevel=null;focusedBrokerSetupId='';persist();if(market)renderMarket();};
   let focusedBrokerSetupId='';
   function focusedBrokerTicket(){const run=serverMonitors.find(run=>run.id===focusedBrokerSetupId);return run?{run,order:String(run.result?.order||''),position:String(monitorTradeOutcome(run)?.position||run.result?.order||'')}:null;}
-  el('broker-focus-clear').onclick=()=>{focusedBrokerSetupId='';if(market)renderMarket();};
+  el('broker-focus-clear').onclick=()=>{focusedBrokerSetupId='';selectedBrokerLevel=null;el('show-broker-levels').checked=false;saved.showBrokerLevels=false;if(editingOrder||editingPosition)dismissTicketDraft();persist();if(market)renderMarket();refresh();};
   const format=value=>Number(value).toFixed(market?.digits??5);
   function renderMarket(range){
     if(!main)return;
@@ -557,16 +602,16 @@
     overlays.volume?.setData(bars.map(b=>({time:b.time,value:b.volume,color:b.close>=b.open?'#43c9a060':'#ef738560'})));
     for(const line of priceLines)main.removePriceLine(line);priceLines=[];
     const focus=focusedBrokerTicket(),matched=focus&&((market.orders||[]).some(o=>o.symbol===el('symbol').value&&o.ticket===focus.order)||(market.positions||[]).some(p=>p.symbol===el('symbol').value&&p.ticket===focus.position));
-    el('broker-focus-clear').hidden=!focus;el('broker-focus-info').hidden=!focus;if(focus)el('broker-focus-info').textContent=matched?'Highlighted broker order/position for '+monitorDisplayName(focus.run):'No matching live broker item found for this setup. Refresh its trade outcome to confirm linkage.';
+    el('broker-focus-clear').hidden=!focus&&!selectedBrokerLevel&&!el('show-broker-levels').checked&&!editingOrder&&!editingPosition;el('broker-focus-info').hidden=!focus;if(focus)el('broker-focus-info').textContent=matched?'Highlighted broker order/position for '+monitorDisplayName(focus.run):'No matching live broker item found for this setup. Refresh its trade outcome to confirm linkage.';
     const priceLine=(price,color,title,highlight=false)=>{if(price>0)priceLines.push(main.createPriceLine({price,color:matched&&!highlight?'#526174':color,lineWidth:highlight?3:1,lineStyle:L.LineStyle.Dashed,axisLabelVisible:true,title}));};
     priceLine(market.ask,'#ef7385','ASK');
-    for(const p of market.positions.filter(p=>p.symbol===el('symbol').value&&p.ticket!==editingPosition?.ticket)){const selected=matched&&p.ticket===focus.position;priceLine(p.price_open,'#a994ef',`${selected?'Selected · ':''}#${p.ticket}`,selected);priceLine(p.sl,'#ef7385','SL',selected);priceLine(p.tp,'#43c9a0','TP',selected);}
-    for(const order of market.orders||[])if(order.symbol===el('symbol').value){const selected=matched&&order.ticket===focus.order;priceLine(order.price,'#e4bd70',`${selected?'Selected · ':''}Pending #${order.ticket}`,selected);priceLine(order.sl,'#ef7385',`#${order.ticket} SL`,selected);priceLine(order.tp,'#43c9a0',`#${order.ticket} TP`,selected);}
+    for(const p of market.positions.filter(p=>p.symbol===el('symbol').value&&brokerLevelVisible('position',p)&&p.ticket!==editingPosition?.ticket)){const selected=matched&&p.ticket===focus.position;priceLine(p.price_open,'#a994ef',`${selected?'Selected · ':''}#${p.ticket}`,selected);priceLine(p.sl,'#ef7385','SL',selected);priceLine(p.tp,'#43c9a0','TP',selected);}
+    for(const order of market.orders||[])if(order.symbol===el('symbol').value&&brokerLevelVisible('order',order)){const selected=matched&&order.ticket===focus.order;priceLine(order.price,'#e4bd70',`${selected?'Selected · ':''}Pending #${order.ticket}`,selected);priceLine(order.sl,'#ef7385',`#${order.ticket} SL`,selected);priceLine(order.tp,'#43c9a0',`#${order.ticket} TP`,selected);}
     if(first){if(visible&&visible.from<visible.to)restoreDrawingRange(visible);else chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-110),to:bars.length+8});}
     else if(range)restoreDrawingRange(range);
     lastChartKey=workspaceKey();renderAnalysis();renderChartReview();updateOrderHint();syncDraftLines();updateSelectionPrices();primitive.update();el('chart-empty').hidden=true;
   }
-  function setTool(value){finishConditionDrag(true);conditionPick=null;finishDrawingDrag(true);selectDrawing(-1);tool=value;pending=null;document.querySelectorAll('[data-drawing]').forEach(b=>{b.classList.toggle('selected',b.dataset.drawing===value);b.setAttribute('aria-pressed',String(b.dataset.drawing===value));});chart?.applyOptions({handleScroll:value==='cursor',handleScale:{axisPressedMouseMove:true,mouseWheel:value==='cursor',pinch:value==='cursor'}});el('chart').style.cursor=value==='cursor'?'crosshair':'copy';el('tool-hint').textContent=value==='cursor'?'Scroll to zoom · click drawings to select · drag empty space to pan':value==='level'?'Click anywhere in the price pane to place a level':isPosition({type:value})?'Click to place entry · drag entry, target, stop or width handles':'Click two anchors · Escape cancels';primitive?.update();}
+  function setTool(value){finishConditionDrag(true);conditionPick=null;finishDrawingDrag(true);selectDrawing(-1);tool=value;pending=null;document.querySelectorAll('[data-drawing]').forEach(b=>{b.classList.toggle('selected',b.dataset.drawing===value);b.setAttribute('aria-pressed',String(b.dataset.drawing===value));});chart?.applyOptions({handleScroll:value==='cursor',handleScale:{axisPressedMouseMove:true,mouseWheel:value==='cursor',pinch:value==='cursor'}});el('chart').style.cursor=value==='cursor'?'crosshair':'copy';el('tool-hint').textContent=value==='cursor'?'Scroll to zoom · click drawings to select · drag empty space to pan':value==='level'?'Click anywhere in the price pane to place a full-width level':value==='horizontal'?'Click the start price, then the end point for a horizontal segment':isPosition({type:value})?'Click to place entry · drag entry, target, stop or width handles':'Click two anchors · Escape cancels';primitive?.update();}
   function clearMarket(){clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;queueTicketEstimate();bars=[];renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
   function selectionChanged(){revision++;clearMarket();setTool('cursor');persist();renderWatchlist();refresh();}
   function chooseSymbol(symbol){if(!symbols.includes(symbol))return;el('symbol').value=symbol;el('search').value='';el('search-results').hidden=true;selectionChanged();}
@@ -609,14 +654,14 @@
       el('volume').min=next.volume_min;el('volume').max=next.volume_max;el('volume').step=next.volume_step;el('volume-info').textContent=`${next.volume_min}–${next.volume_max} lots · step ${next.volume_step} · spread ${format(next.ask-next.bid)}`;
       el('position-count').textContent=next.positions.length;
       if(closeToken&&closePosition&&!closing){const current=next.positions.find(p=>p.ticket===closePosition.ticket);if(!current||current.volume!==closePosition.volume||current.type!==closePosition.type||current.symbol!==closePosition.symbol){cancelClose(false);el('close-status').textContent='Position changed or is no longer open. Review it again before closing.';}}
-      const rows=next.positions.map(p=>{const row=document.createElement('tr');for(const value of [p.ticket,p.symbol,p.type===0?'BUY':'SELL',p.volume,p.price_open,p.price_current,p.sl||'—',p.tp||'—',p.profit])row.append(text('td',value));row.lastChild.className=p.profit>=0?'gain':'loss';const action=document.createElement('td'),edit=text('button','Edit SL / TP');edit.type='button';edit.dataset.editPosition=p.ticket;edit.disabled=p.symbol!==symbol||submitting||closing;edit.onclick=()=>beginPositionEdit(p);action.append(edit);const button=text('button','Close','terminal-close-action');button.type='button';button.dataset.position=p.ticket;button.title='Review closing this entire position';button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewClose(p);action.append(button);row.append(action);return row;});
+      const rows=next.positions.map(p=>{const row=document.createElement('tr');for(const value of [p.ticket,p.symbol,p.type===0?'BUY':'SELL',p.volume,p.price_open,p.price_current,p.sl||'—',p.tp||'—',p.profit])row.append(text('td',value));row.lastChild.className=p.profit>=0?'gain':'loss';const action=document.createElement('td'),edit=text('button','Edit SL / TP');edit.type='button';edit.dataset.editPosition=p.ticket;edit.disabled=p.symbol!==symbol||submitting||closing;edit.onclick=()=>beginPositionEdit(p);action.append(brokerChartButton('position',p),edit);const button=text('button','Close','terminal-close-action');button.type='button';button.dataset.position=p.ticket;button.title='Review closing this entire position';button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewClose(p);action.append(button);row.append(action);return row;});
       el('positions').replaceChildren(...(rows.length?rows:[(()=>{const row=document.createElement('tr'),cell=text('td','No open positions.');cell.colSpan=10;row.append(cell);return row;})()]));
       if(editingPosition&&!next.positions.some(p=>p.ticket===editingPosition.ticket)){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';el('order-summary').textContent='Position is no longer open. No amendment sent.';}
       const orders=next.orders||[];el('pending-count').textContent=orders.length;
       if(editingOrder&&!orders.some(order=>order.ticket===editingOrder.ticket)){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';el('order-summary').textContent='The order is no longer pending. Check positions before creating another order.';}
       if(closeToken&&cancelOrder&&!closing&&!orders.some(o=>o.ticket===cancelOrder.ticket)){cancelClose(false);el('close-status').textContent='Order is no longer pending. Check whether it filled in open positions.';}
       const orderNames={2:'BUY LIMIT',3:'SELL LIMIT',4:'BUY STOP',5:'SELL STOP',6:'BUY STOP LIMIT',7:'SELL STOP LIMIT'};
-      el('orders').replaceChildren(...(orders.length?orders.map(order=>{const row=document.createElement('tr');for(const value of [order.ticket,order.symbol,orderNames[order.type]||order.type,order.volume,order.price,order.sl||'—',order.tp||'—'])row.append(text('td',value));const cell=document.createElement('td'),button=text('button','Cancel','terminal-cancel-action');button.type='button';button.dataset.order=order.ticket;button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewCancel(order);const edit=text('button','Edit');edit.type='button';edit.dataset.editOrder=order.ticket;edit.disabled=order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type)||submitting||closing;edit.onclick=()=>beginOrderEdit(order);cell.append(edit,button);row.append(cell);return row;}):[(()=>{const row=document.createElement('tr'),cell=text('td','No pending orders.');cell.colSpan=8;row.append(cell);return row;})()]));
+      el('orders').replaceChildren(...(orders.length?orders.map(order=>{const row=document.createElement('tr');for(const value of [order.ticket,order.symbol,orderNames[order.type]||order.type,order.volume,order.price,order.sl||'—',order.tp||'—'])row.append(text('td',value));const cell=document.createElement('td'),button=text('button','Cancel','terminal-cancel-action');button.type='button';button.dataset.order=order.ticket;button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewCancel(order);const edit=text('button','Edit');edit.type='button';edit.dataset.editOrder=order.ticket;edit.disabled=order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type)||submitting||closing;edit.onclick=()=>beginOrderEdit(order);cell.append(brokerChartButton('order',order),edit,button);row.append(cell);return row;}):[(()=>{const row=document.createElement('tr'),cell=text('td','No pending orders.');cell.colSpan=8;row.append(cell);return row;})()]));
       if(tradeTab==='closed'&&(closedScope!==scope||Date.now()-closedAt>15000))loadClosed();
       updateTicket();renderMarket();status(stale?'Market is quiet or closed. Showing the latest available broker candles.':`${symbol} · ${bars.length} broker candles · ${next.interval_note||'Drawings and layouts save locally'}`);
       await checkConditions(next,version);
@@ -668,7 +713,7 @@
   };
   el('delete-drawing').onclick=removeSelectedDrawing;
   el('undo').onclick=()=>restoreDrawingEdit();el('redo').onclick=()=>restoreDrawingEdit(true);el('lock-drawing').onclick=toggleDrawingLock;el('clear').onclick=()=>{if(!currentDrawings().some(item=>!item.locked))return;recordDrawingEdit();state.drawings[drawingKey()]=currentDrawings().filter(item=>item.locked);selectDrawing(-1);pending=null;persist();primitive?.update();};
-  el('fit').onclick=()=>{resetAnalysisView();renderAnalysis();chart.timeScale().fitContent();};el('latest').onclick=()=>{if(!bars.length)return;resetAnalysisView();renderAnalysis();chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-120),to:bars.length+8});};
+  el('fit').onclick=()=>{clearAnalysisJump();resetAnalysisView();renderAnalysis();chart.timeScale().fitContent();};el('latest').onclick=()=>{if(!bars.length)return;clearAnalysisJump();resetAnalysisView();renderAnalysis();chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-120),to:bars.length+8});};
   el('layout-save').onclick=()=>{saved.namedLayout=layout();persist();status('Layout saved. Use Restore layout to return to these settings.');};
   el('layout-restore').onclick=()=>{if(!saved.namedLayout){status('Save a layout first.');return;}applyLayout(saved.namedLayout);selectionChanged();buildChart();status('Saved layout restored.');};
   el('pane').addEventListener('keydown',event=>{if(event.target.closest('input,textarea,select,[contenteditable="true"]'))return;if((event.ctrlKey||event.metaKey)&&!event.altKey&&['z','y'].includes(event.key.toLowerCase())&&!document.querySelector('dialog[open]')){event.preventDefault();restoreDrawingEdit(event.key.toLowerCase()==='y'||event.shiftKey);return;}if(event.key==='Escape'){finishConditionDrag(true);conditionPick=null;finishOrderDrag(true);setTool('cursor');}if((event.key==='Delete'||event.key==='Backspace')&&selectedDrawing>=0){event.preventDefault();removeSelectedDrawing();}});
@@ -710,7 +755,7 @@
     const p=pointerPoint(event),size=chart.paneSize(0);if(p.x<0||p.y<0||p.x>size.width||p.y>size.height)return;
     if(pickConditionPrice(event,p))return;
     const conditionHit=conditionLineHit(p);if(conditionHit&&!drawingHit(p)){startConditionDrag(event,conditionHit);return;}
-    const hit=drawingHit(p),draft=draftLevelHit(p),broker=pendingLevelHit(p),position=(market.positions||[]).filter(item=>item.symbol===el('symbol').value).flatMap(item=>['sl','tp'].map(field=>({position:item,field,y:item[field]>0?main.priceToCoordinate(item[field]):null}))).find(item=>Number.isFinite(item.y)&&Math.abs(item.y-p.y)<=6);
+    const hit=drawingHit(p),draft=draftLevelHit(p),broker=pendingLevelHit(p),position=(market.positions||[]).filter(item=>item.symbol===el('symbol').value&&brokerLevelVisible('position',item)).flatMap(item=>['sl','tp'].map(field=>({position:item,field,y:item[field]>0?main.priceToCoordinate(item[field]):null}))).find(item=>Number.isFinite(item.y)&&Math.abs(item.y-p.y)<=6);
     if(!submitting&&!closing&&!hit&&!draft&&!broker&&position&&market){if(beginPositionEdit(position.position))startTicketDrag(event,position.field);return;}
     if(!submitting&&!closing&&!hit&&(draft||broker)){
       const field=draft?.field||broker.field;if(!draft&&!beginOrderEdit(broker.order))return;
@@ -732,7 +777,8 @@
     if(!drawingDrag){const size=chart.paneSize(0);el('chart').style.cursor=p.x>=0&&p.y>=0&&p.x<size.width&&p.y<size.height&&draftLevelHit(p)||pendingLevelHit(p)?'ns-resize':drawingHit(p)?(currentDrawings()[drawingHit(p).index]?.locked?'pointer':'move'):'crosshair';return;}
     event.preventDefault();event.stopImmediatePropagation();
     const drag=drawingDrag,size=chart.paneSize(0),x=Math.max(0,Math.min(size.width,p.x)),y=Math.max(0,Math.min(size.height,p.y));
-    const logical=chart.timeScale().coordinateToLogical(x),price=main.coordinateToPrice(y);if(logical===null||price===null)return;
+    const logical=chart.timeScale().coordinateToLogical(x),rawPrice=main.coordinateToPrice(y);if(logical===null||rawPrice===null)return;
+    const snapped=drag.anchor&&drag.anchor!=='width'?snapDrawingPoint(x,y,logical,event):null,price=snapped?.price??rawPrice;
     const updated=structuredClone(drag.original);
     if(isPosition(updated)&&drag.anchor){
       const direction=updated.type==='long-position'?1:-1,tick=market.tick_size||10**-market.digits;
@@ -740,15 +786,16 @@
       else if(drag.anchor==='a'){const low=Math.min(updated.b.price,updated.c.price)+tick,high=Math.max(updated.b.price,updated.c.price)-tick;updated.a.price=planPrice(Math.max(low,Math.min(high,price)));}
       else if(drag.anchor==='b')updated.b.price=planPrice(direction===1?Math.max(updated.a.price+tick,price):Math.max(tick,Math.min(updated.a.price-tick,price)));
       else updated.c.price=planPrice(direction===1?Math.max(tick,Math.min(updated.a.price-tick,price)):Math.max(updated.a.price+tick,price));
-    }else if(drag.anchor)updated[drag.anchor]={time:drawingTime(logical),price};
+    }else if(drag.anchor)updated[drag.anchor]={time:snapped?.time??drawingTime(logical),price};
     else for(const name of ['a','b','c'])if(updated[name])updated[name]={time:drawingTime(drawingLogical(drag.original[name].time)+logical-drag.logical),price:isPosition(updated)?planPrice(drag.original[name].price+price-drag.price):drag.original[name].price+price-drag.price};
+    if(updated.horizontal&&['a','b'].includes(drag.anchor))updated[drag.anchor==='a'?'b':'a'].price=updated[drag.anchor].price;
     if(isPosition(updated)&&!A.positionMetrics(updated))return;
     drag.list[drag.index]=updated;updateSelectionPrices();el('chart').style.cursor='grabbing';primitive?.update();
   },true);
   el('chart').addEventListener('pointerup',event=>{if(conditionDrag){event.preventDefault();event.stopImmediatePropagation();finishConditionDrag();return;}if(orderDrag){event.preventDefault();event.stopImmediatePropagation();finishOrderDrag();return;}if(!drawingDrag)return;event.preventDefault();event.stopImmediatePropagation();finishDrawingDrag();},true);
   el('chart').addEventListener('pointercancel',()=>{finishConditionDrag(true);finishOrderDrag(true);finishDrawingDrag(true);},true);
   const C=window.TerminalConditions;
-  let analysisMarkers=null,analysisLines=[],analysisRenderKey='',analysisPreferenceKey='',analysisSelection=null,analysisMarkerItems=new Map(),analysisLocated=null;
+  let analysisMarkers=null,analysisLines=[],analysisRenderKey='',analysisPreferenceKey='',analysisSelection=null,analysisMarkerItems=new Map(),analysisLocated=null,analysisJumpView=null;
   const analysisCache=new WeakMap();
   function applyAnalysisScale(){
     if(!main)return;
@@ -776,7 +823,7 @@
   el('analysis-panel').querySelector('.terminal-analysis-strip').onclick=event=>{if(!event.target.closest('button,a,input,select,textarea'))el('analysis-details-toggle').click();};
   el('analysis-reset-view').onclick=()=>{resetAnalysisView();renderAnalysis();};
   function clearAnalysis(){
-    collapseAnalysisDetails();resetAnalysisView();
+    clearAnalysisJump();collapseAnalysisDetails();resetAnalysisView();
     if(main)for(const line of analysisLines)main.removePriceLine(line);
     analysisLines=[];analysisMarkers?.setMarkers([]);analysisRenderKey='';analysisSelection=null;analysisMarkerItems.clear();
     el('analysis-panel').hidden=true;el('analysis-condition').disabled=true;
@@ -797,6 +844,14 @@
     const cache=analysisCache.get(history);if(!cache.has(n))cache.set(n,A.structureAnalysis(C,history.candles,n));
     return cache.get(n);
   }
+  function clearAnalysisJump(){analysisJumpView=null;el('analysis-back').hidden=true;}
+  function jumpAnalysisEvent(item){
+    if(!item.historical||!market)return;const logical=drawingLogical(item.time);if(!Number.isFinite(logical))return;
+    if(!analysisJumpView)analysisJumpView={key:workspaceKey(),range:visibleDrawingRange(),located:analysisLocated?{...analysisLocated}:null};
+    inspectAnalysis(item);chart.timeScale().setVisibleLogicalRange({from:Math.max(0,logical-25),to:logical+25});el('analysis-back').hidden=false;
+    status('Showing the confirmed '+item.label+' candle. Back to view restores your previous time view.');
+  }
+  el('analysis-back').onclick=()=>{const previous=analysisJumpView;clearAnalysisJump();if(!previous||previous.key!==workspaceKey())return;analysisLocated=previous.located;el('analysis-reset-view').hidden=!analysisLocated;analysisRenderKey='';renderAnalysis();applyAnalysisScale();if(previous.range)restoreDrawingRange(previous.range);};
   function inspectAnalysis(item){
     locateAnalysis(item);analysisSelection=item;if(el('analysis-details-body').hidden)el('analysis-details-toggle').title='Selected level: click this summary to see details';
     el('analysis-inspect').textContent=item.swing?`${item.label} at ${format(item.level)}: a confirmed local ${item.kind==='high'?'peak':'bottom (not stop loss)'}. Swing candle ${new Date(item.time*1000).toLocaleString()}; confirmation candle ${new Date(item.confirmed*1000).toLocaleString()} (local). The marker is drawn on the confirming candle.`:item.historical?`${item.label} at ${format(item.level)}. Break candle opened ${new Date(item.time*1000).toLocaleString()} (local); confirmed only at its close. Historical event; a new condition waits for a future matching break.`:`${C.rules[item.rule]} watches ${format(item.level)}. Swing confirmed by candle ${new Date(item.confirmed_time*1000).toLocaleString()} (local). Tracking level may move when new swings confirm.`;
@@ -817,6 +872,8 @@
     el('analysis-context').textContent=`${stale?'STALE QUOTES · Historical context only. ':''}${higherValid?`${higher}: ${htf?bias(htf.bias):'Loading broker history'}`:'Choose a higher timeframe in Analysis.'} · ${n} swing candles each side · ${result?.count||0} completed candles. ${result&&!result.bias?'Waiting for clear structure. ':''}Wicks do not count as breaks. Based on loaded broker history.`;
     if(!showStructure){el('analysis-summary').textContent='Previous broker day / week levels';el('analysis-context').textContent=`${stale?'STALE QUOTES · Historical context only. ':''}Highs and lows from completed broker D1/W1 candles. Levels outside the visible price range may not appear on the chart.`;}
     el('analysis-legend').hidden=!showStructure;el('analysis-events').parentElement.hidden=!showStructure;el('analysis-inspect').hidden=el('analysis-condition').hidden=!showStructure;
+    el('analysis-frames').hidden=!showStructure;
+    if(showStructure){const framesKey=JSON.stringify(['M15','H1','H4'].map(frame=>{const value=chartStructure(frame,n),history=structureHistories.get(structureKey(frame));return [frame,value?.bias,!!history?.error,frame===tf];}));if(el('analysis-frames').dataset.key!==framesKey){el('analysis-frames').dataset.key=framesKey;el('analysis-frames').replaceChildren(...['M15','H1','H4'].map(frame=>{const value=chartStructure(frame,n),history=structureHistories.get(structureKey(frame)),label=history?.error?'Unavailable':!value?'Loading':value.bias===1?'↑':value.bias===-1?'↓':'—',button=text('button',frame+' '+label);button.type='button';button.dataset.analysisFrame=frame;button.title=frame+': '+(history?.error?'broker history unavailable':value?bias(value.bias):'loading completed broker candles')+'. Click to open this timeframe; analysis snapshots refresh up to every 30 seconds.';button.setAttribute('aria-pressed',String(frame===tf));button.onclick=()=>{if(frame===el('timeframe').value)return;const legacy='tradetrace.chartAnalysis.v1:'+scope+':'+el('symbol').value,key=legacy+':'+frame;try{if(!localStorage.getItem(key)&&!localStorage.getItem(legacy))localStorage.setItem(key,JSON.stringify({enabled:true,keyLevels:false,sensitivity:String(n),higher}));}catch(_){}el('timeframe').value=frame;renderIntervals();selectionChanged();};return button;}));}}
     const latestBreak=result?.events.at(-1);if(latestBreak)el('analysis-context').textContent+=` Latest confirmed: ${latestBreak.direction===1?'bullish':'bearish'} ${latestBreak.type} at ${format(latestBreak.level)}.`;
     const keyLevels=el('analysis-key-levels').checked?['D1','W1'].flatMap(frame=>{const history=structureHistories.get(structureKey(frame)),bar=history?.candles?.at(-1);return bar?[{label:frame==='D1'?'Previous day high':'Previous week high',level:bar.high},{label:frame==='D1'?'Previous day low':'Previous week low',level:bar.low}]:[];}):[];
     if(el('analysis-key-levels').checked&&keyLevels.length<4)el('analysis-context').textContent+=' Previous broker day/week history loading or unavailable.';
@@ -834,7 +891,7 @@
     if(analysisLocated)analysisLines.push(main.createPriceLine({price:analysisLocated.level,color:'#ffe08a',lineWidth:3,lineStyle:L.LineStyle.Solid,axisLabelVisible:true,title:'Located · '+analysisLocated.label}));
     applyAnalysisScale();
     if(showStructure&&!levels.length)el('analysis-levels').append(text('span','No eligible unbroken level yet.','terminal-muted'));
-    el('analysis-events').replaceChildren(...[...events].reverse().map(event=>{const rule=event.type+(event.direction===1?'_UP':'_DOWN'),item={rule,level:event.level,time:event.candle.time,historical:true,label:C.rules[rule]};const button=text('button',`${item.label} · ${format(item.level)} · ${new Date(item.time*1000).toLocaleString()}`);button.type='button';button.onclick=()=>inspectAnalysis(item);return button;}));
+    el('analysis-events').replaceChildren(...[...events].reverse().map(event=>{const rule=event.type+(event.direction===1?'_UP':'_DOWN'),item={rule,level:event.level,time:event.candle.time,historical:true,label:C.rules[rule]};const button=text('button',`${item.label} · ${format(item.level)} · ${new Date(item.time*1000).toLocaleString()}`);button.type='button';button.title='Jump to this confirmed break candle';button.onclick=()=>jumpAnalysisEvent(item);return button;}));
     if(!events.length)el('analysis-events').append(text('p','No confirmed BOS/MS in loaded history.','terminal-muted'));
   }
   document.querySelectorAll('[data-analysis-preset]').forEach(button=>button.onclick=()=>{
@@ -1077,11 +1134,12 @@
     if(!market)return;
     const guard=readInvalidation(),frames=conditionRows().filter(row=>C.structure(row.rule)).map(row=>row.timeframe);if(guard.enabled&&guard.source==='SWING')frames.push(guard.timeframe);
     if(serverMonitor?.scope===scope&&serverMonitor.symbol===el('symbol').value&&serverMonitor.phase==='running'){const active=serverMonitor.rows[serverMonitor.applied.index];if(active?.mode==='CANDLE')frames.push(active.timeframe);}
-    if(el('analysis-enabled').checked)frames.push(el('analysis-higher').value);
+    const conditionFrames=new Set(frames);
+    if(el('analysis-enabled').checked)frames.push(el('analysis-higher').value,'M15','H1','H4');
     if(el('analysis-key-levels').checked)frames.push('D1','W1');
     for(const tf of new Set(frames)){
       if(tf===el('timeframe').value)continue;
-      const key=structureKey(tf);if(structureRequests.has(key)||Date.now()-(structureHistories.get(key)?.fetched||0)<1500)continue;
+      const key=structureKey(tf);if(structureRequests.has(key)||Date.now()-(structureHistories.get(key)?.fetched||0)<(conditionFrames.has(tf)?1500:30000))continue;
       const requestScope=scope,symbol=el('symbol').value;structureRequests.set(key,true);
       call('terminal/market',{symbol,timeframe:tf}).then(data=>{
         if(scope!==requestScope||el('symbol').value!==symbol||JSON.stringify([data.server,data.account])!==scope)return;

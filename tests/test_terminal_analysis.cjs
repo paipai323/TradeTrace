@@ -88,3 +88,18 @@ for(const n of [1,2,3,5]){
  assert.ok(events.length>0,'fixture must exercise BOS/MS events');
 }
 console.log('Chart structure checks passed: exact shared detector parity, historical prefixes, swing confirmation delays.');
+
+const snapBars=[{time:100,high:20,low:10},{time:200,high:22,low:12}];
+const px=i=>50+i*30,py=p=>100-p*2;
+assert.deepEqual(A.snapCandle(snapBars,0,52,61,px,py),{time:100,price:20,field:'high',distance:Math.hypot(2,1)});
+assert.equal(A.snapCandle(snapBars,0,50,79,px,py).field,'low');
+assert.equal(A.snapCandle(snapBars,0,50,40,px,py),null,'no distant vertical snap');
+assert.equal(A.snapCandle(snapBars,10,350,60,px,py),null,'no future whitespace snap');
+assert.equal(A.snapCandle([],0,50,60,px,py),null);
+assert.equal(A.snapCandle(snapBars,0,50,60,()=>null,py),null);
+console.log('Candle magnet checks passed: nearest high/low, tolerance, missing data and future whitespace.');
+
+assert.deepEqual(A.drawingLineStyle({type:'level'}).dash,[5,4]);assert.deepEqual(A.drawingLineStyle({type:'trend'}).dash,[]);
+assert.deepEqual(A.drawingLineStyle({type:'trend',style:'DOTTED'}),{style:'DOTTED',dash:[1,5],cap:'round'});
+assert.deepEqual(A.drawingLineStyle({type:'level',style:'SOLID'}).dash,[]);assert.equal(A.drawingLineStyle({type:'level',style:'bad'}).style,'DASHED');
+console.log('Drawing style checks passed: solid/dashed/dotted and legacy defaults.');

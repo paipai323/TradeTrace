@@ -94,6 +94,19 @@
     if(![entry,target,stop,risk,reward].every(Number.isFinite)||Math.min(entry,target,stop,risk,reward)<=0)return null;
     return {side:direction===1?'BUY':'SELL',entry,target,stop,risk,reward,ratio:reward/risk,riskPercent:risk/entry*100,rewardPercent:reward/entry*100};
   }
+  function drawingLineStyle(item){
+    const style=['SOLID','DASHED','DOTTED'].includes(item?.style)?item.style:item?.type==='level'?'DASHED':'SOLID';
+    return {style,dash:style==='DOTTED'?[1,5]:style==='DASHED'?[5,4]:[],cap:style==='DOTTED'?'round':'butt'};
+  }
+  function snapCandle(candles,logical,x,y,xForIndex,yForPrice,tolerance=10){
+    if(!Number.isFinite(logical))return null;
+    let best=null;
+    for(let i=Math.max(0,Math.floor(logical)-2);i<=Math.min(candles.length-1,Math.ceil(logical)+2);i++){
+      const cx=xForIndex(i);if(!Number.isFinite(cx)||Math.abs(cx-x)>tolerance)continue;
+      for(const field of ['high','low']){const cy=yForPrice(candles[i][field]);if(!Number.isFinite(cy)||Math.abs(cy-y)>tolerance)continue;const distance=Math.hypot(cx-x,cy-y);if(!best||distance<best.distance)best={time:candles[i].time,price:candles[i][field],field,distance};}
+    }
+    return best;
+  }
   function structureAnalysis(Conditions, candles, sensitivity=2) {
     const model=new Conditions.Structure(sensitivity),events=[],swings=new Map();
     for(const candle of candles){
@@ -104,6 +117,6 @@
     const rules=model.bias===1?['BOS_UP','MS_DOWN']:model.bias===-1?['BOS_DOWN','MS_UP']:[];
     return {bias:model.bias,count:model.count,events,swings:[...swings.values()],levels:rules.map(rule=>({rule,...model.snapshot(rule)})).filter(item=>item.level&&!item.broken)};
   }
-  const api={structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
+  const api={drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalAnalysis=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
