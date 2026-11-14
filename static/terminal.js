@@ -587,6 +587,21 @@
   function focusedBrokerTicket(){const run=serverMonitors.find(run=>run.id===focusedBrokerSetupId);return run?{run,order:String(run.result?.order||''),position:String(monitorTradeOutcome(run)?.position||run.result?.order||'')}:null;}
   el('broker-focus-clear').onclick=()=>{focusedBrokerSetupId='';selectedBrokerLevel=null;el('show-broker-levels').checked=false;saved.showBrokerLevels=false;if(editingOrder||editingPosition)dismissTicketDraft();persist();if(market)renderMarket();refresh();};
   const format=value=>Number(value).toFixed(market?.digits??5);
+  function renderTrendDashboard(readings){
+    const panel=el('trend-readings');
+    if(!readings){panel.textContent='Waiting for broker candles';return;}
+    const required=['M5','M30','H1'];
+    const direction=readings.M5;
+    const aligned=['Bullish','Bearish'].includes(direction)&&required.every(frame=>readings[frame]===direction);
+    const status=text('strong',aligned?direction+' alignment':required.some(frame=>readings[frame]==='Unavailable')?'Waiting for signal timeframe data':'No alignment');
+    const rows=['M1','M5','M30','H1','H4','D1'].map(frame=>{
+      const reading=readings[frame];
+      const row=text('span','', 'terminal-trend-row');
+      row.append(text('span',frame+(required.includes(frame)?' *':'')),text('strong',reading,'terminal-trend-'+reading.toLowerCase()));
+      return row;
+    });
+    panel.replaceChildren(status,...rows,text('small','* Required for alignment'));
+  }
   function renderMarket(range){
     if(!main)return;
     if(!bars.length){el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','No candle history available.'),text('small','Try another market or interval in MT5.'));return;}
@@ -612,7 +627,7 @@
     lastChartKey=workspaceKey();renderAnalysis();renderChartReview();updateOrderHint();syncDraftLines();updateSelectionPrices();primitive.update();el('chart-empty').hidden=true;
   }
   function setTool(value){finishConditionDrag(true);conditionPick=null;finishDrawingDrag(true);selectDrawing(-1);tool=value;pending=null;document.querySelectorAll('[data-drawing]').forEach(b=>{b.classList.toggle('selected',b.dataset.drawing===value);b.setAttribute('aria-pressed',String(b.dataset.drawing===value));});chart?.applyOptions({handleScroll:value==='cursor',handleScale:{axisPressedMouseMove:true,mouseWheel:value==='cursor',pinch:value==='cursor'}});el('chart').style.cursor=value==='cursor'?'crosshair':'copy';el('tool-hint').textContent=value==='cursor'?'Scroll to zoom · click drawings to select · drag empty space to pan':value==='level'?'Click anywhere in the price pane to place a full-width level':value==='horizontal'?'Click the start price, then the end point for a horizontal segment':isPosition({type:value})?'Click to place entry · drag entry, target, stop or width handles':'Click two anchors · Escape cancels';primitive?.update();}
-  function clearMarket(){clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;queueTicketEstimate();bars=[];renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
+  function clearMarket(){clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;renderTrendDashboard(null);queueTicketEstimate();bars=[];renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
   function selectionChanged(){revision++;clearMarket();setTool('cursor');persist();renderWatchlist();refresh();}
   function chooseSymbol(symbol){if(!symbols.includes(symbol))return;el('symbol').value=symbol;el('search').value='';el('search-results').hidden=true;selectionChanged();}
   function renderWatchlist(){
@@ -643,9 +658,9 @@
     loading=true;const version=revision;
     try{
       const symbol=el('symbol').value,timeframe=el('timeframe').value;
-      const next=await call('terminal/market',{symbol,timeframe});if(version!==revision||drawingDrag||orderDrag||conditionDrag)return;
+      const next=await call('terminal/market',{symbol,timeframe,trend_dashboard:true});if(version!==revision||drawingDrag||orderDrag||conditionDrag)return;
       if(JSON.stringify([next.server,next.account])!==scope){autoReconnectBlocked=true;running=false;clearMarket();throw Error('MT5 account changed. Connect again to load its workspace.');}
-      market=next;rememberStructureHistory(timeframe,next);loadStructureDrafts();bars=next.bars.map(b=>({time:b[0]/1000,open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]||0}));
+      market=next;renderTrendDashboard(next.trend_alignment);rememberStructureHistory(timeframe,next);loadStructureDrafts();bars=next.bars.map(b=>({time:b[0]/1000,open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]||0}));
       const stale=Date.now()/1000-next.quote_time>30;
       el('feed').textContent=stale?'Last available quotes':next.demo?'Demo · connected':'Live · connected';el('feed').classList.toggle('online',!stale);
       el('chart-title').textContent=`${symbol} · ${intervalLabel(timeframe)}`;el('ticket-symbol').textContent=symbol;

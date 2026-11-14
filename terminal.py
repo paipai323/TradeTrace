@@ -99,7 +99,9 @@ class Terminal:
         fields = ('ticket', 'symbol', 'type', 'volume', 'price_open', 'price_current', 'sl', 'tp', 'profit')
         terminal = mt.terminal_info()
         trading_allowed = bool(account.trade_allowed and account.trade_expert and terminal and terminal.connected and terminal.trade_allowed and not terminal.tradeapi_disabled)
-        return dict(bars=bars, interval_note=note, trading_allowed=trading_allowed,
+        trends = alignment_dashboard(mt, symbol) if body.get('trend_dashboard') is True else None
+        self.bridge.check()
+        return dict(bars=bars, interval_note=note, trend_alignment=trends, trading_allowed=trading_allowed,
                     bid=tick.bid, ask=tick.ask, quote_time=tick.time, digits=info.digits,
                     tick_size=info.trade_tick_size,point=info.point,stops_distance=info.trade_stops_level*info.point,
                     volume_min=info.volume_min, volume_max=info.volume_max, volume_step=info.volume_step,
@@ -552,3 +554,40 @@ class Terminal:
                 response['journal_recorded']=False
                 response['journal_warning']='Order request completed, but the setup could not be saved to the journal. Check MT5; do not resend.'
         return response
+
+
+def alignment_dashboard(mt, symbol):
+    """Classify strict wick pivots using closed broker candles."""
+    readings = {}
+    for frame in ('M1', 'M5', 'M30', 'H1', 'H4', 'D1'):
+        trigger = frame == 'M5'
+        strength = 4 if trigger else 2
+        rates = mt.copy_rates_from_pos(symbol, getattr(mt, 'TIMEFRAME_' + frame), 1, 500)
+        if rates is None or len(rates) < (15 if trigger else 5):
+            readings[frame] = 'Unavailable'
+            continue
+        highs, lows = [], []
+        for i in range(len(rates) - strength - 1, strength - 1, -1):
+            neighbors = [rates[j] for j in range(i-strength, i+strength+1) if j != i]
+            high, low = rates[i]['high'], rates[i]['low']
+            if len(highs) < 2 and all(high > bar['high'] for bar in neighbors):
+                highs.append(high)
+            if len(lows) < 2 and all(low < bar['low'] for bar in neighbors):
+                lows.append(low)
+            if len(highs) == len(lows) == 2:
+                break
+        reading = 'Unclear'
+        if len(highs) == len(lows) == 2:
+            minimum = 0
+            if trigger:
+                minimum = sum(
+                    max(bar['high'], prior['close']) - min(bar['low'], prior['close'])
+                    for prior, bar in zip(rates[-15:-1], rates[-14:])
+                ) / 14 * 0.25
+            high_move, low_move = highs[0]-highs[1], lows[0]-lows[1]
+            if high_move > 0 and low_move > 0 and min(high_move, low_move) >= minimum:
+                reading = 'Bullish'
+            elif high_move < 0 and low_move < 0 and min(-high_move, -low_move) >= minimum:
+                reading = 'Bearish'
+        readings[frame] = reading
+    return readings

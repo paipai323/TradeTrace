@@ -309,3 +309,11 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 #terminal-line-text-dialog{width:min(420px,calc(100vw - 32px));max-height:80dvh;padding:20px;background:#142233;border:1px solid #415770;border-radius:9px;color:#dce8f5}#terminal-line-text-dialog::backdrop{background:#0008}#terminal-line-text-form label{display:grid;gap:8px;font-size:12px}#terminal-line-text-input{width:100%;box-sizing:border-box}#terminal-line-text-form>div{display:flex;gap:8px;margin-top:15px}#terminal-line-text-form p{font-size:11px;line-height:1.5}
 
 #terminal-chart-options .terminal-broker-visibility{display:flex;align-items:flex-start;gap:8px;line-height:1.5}#terminal-chart-options .terminal-broker-visibility input{flex:0 0 14px;width:14px;height:14px;margin:2px 0 0;padding:0}
+
+.terminal-trend-dashboard { padding: .45rem .65rem; }
+.terminal-trend-dashboard summary { cursor: pointer; }
+#terminal-trend-readings { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .7rem; margin-top: .4rem; }
+.terminal-trend-row { display: inline-flex; gap: .35rem; align-items: center; }
+.terminal-trend-row strong { border-radius: .25rem; padding: .1rem .4rem; background: #374151; color: #f4f6fb; }
+.terminal-trend-row .terminal-trend-bullish { background: #14583d; color: #d8ffe8; }
+.terminal-trend-row .terminal-trend-bearish { background: #82313d; color: #ffe3e7; }
