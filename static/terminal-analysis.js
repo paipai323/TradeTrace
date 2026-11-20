@@ -1,6 +1,17 @@
 /* Pure indicator calculations shared by the workspace and numerical tests. */
 (function(root) {
   'use strict';
+  // The final broker bar is still forming; only preceding bars are signals.
+  function noWickMarkers(bars) {
+    const markers=[];
+    for(const bar of bars.slice(0,-1)){
+      if(!bar||!['time','open','high','low','close'].every(key=>Number.isFinite(bar[key]))||bar.high<Math.max(bar.open,bar.close)||bar.low>Math.min(bar.open,bar.close))continue;
+      const bullish=bar.close>bar.open&&bar.low===bar.open;
+      const bearish=bar.close<bar.open&&bar.high===bar.open;
+      if(bullish||bearish)markers.push({id:'no-wick:'+bar.time,time:bar.time,position:bullish?'belowBar':'aboveBar',shape:bullish?'arrowUp':'arrowDown',color:bullish?'#70e4c2':'#ef8798'});
+    }
+    return markers;
+  }
   const values = bars => bars.map(b => b.close);
   function sma(input, period) {
     const result=Array(input.length).fill(null);let sum=0;
@@ -117,6 +128,6 @@
     const rules=model.bias===1?['BOS_UP','MS_DOWN']:model.bias===-1?['BOS_DOWN','MS_UP']:[];
     return {bias:model.bias,count:model.count,events,swings:[...swings.values()],levels:rules.map(rule=>({rule,...model.snapshot(rule)})).filter(item=>item.level&&!item.broken)};
   }
-  const api={drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
+  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalAnalysis=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

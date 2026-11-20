@@ -5,7 +5,8 @@
   if(!L||!A){el('status').textContent='Chart library did not load. Restart the app and refresh.';return;}
   const storageKey='tradetrace.terminal.v2';
   let saved={};try{saved=JSON.parse(localStorage.getItem(storageKey)||'{}');if(!saved||typeof saved!=='object'||Array.isArray(saved))saved={};}catch(_){saved={};}
-  const indicators=['sma','ema','bb','rsi','macd','volume-indicator'];
+  const indicators=['sma','ema','bb','rsi','macd','volume-indicator','no-wick'];
+  let noWickMarkers=null,noWickKey='';
   let chart, main, overlays={}, primitive, priceLines=[], market=null, bars=[], symbols=[], quotes={}, scope='offline';
   let nextAutoConnect=0,autoReconnectBlocked=false;
   let loading=false, connecting=false, running=false, revision=0, ticketRevision=0, preview=null, submitting=false, reviewing=false, tool='cursor', pending=null, lastChartKey='', expiryTimer;
@@ -524,7 +525,7 @@
     ctx.restore();
   }
   function buildChart(){
-    const range=visibleDrawingRange();chart?.remove();analysisMarkers=null;analysisLines=[];analysisRenderKey='';chartReviewLines=[];chartReviewLineKey='';priceLines=[];selectedPriceLines=[];draftPriceLines=[];overlays={};
+    const range=visibleDrawingRange();chart?.remove();noWickMarkers=null;noWickKey='';analysisMarkers=null;analysisLines=[];analysisRenderKey='';chartReviewLines=[];chartReviewLineKey='';priceLines=[];selectedPriceLines=[];draftPriceLines=[];overlays={};
     chart=L.createChart(el('chart'),{autoSize:true,layout:{background:{type:L.ColorType.Solid,color:'#0d1420'},textColor:'#8e9eb4',fontFamily:'Segoe UI, Arial',fontSize:11,attributionLogo:true,panes:{separatorColor:'#263143',separatorHoverColor:'#415671',enableResize:true}},grid:{vertLines:{color:'#192335'},horzLines:{color:'#192335'}},rightPriceScale:{borderColor:'#29364b',minimumWidth:74},timeScale:{borderColor:'#29364b',timeVisible:true,secondsVisible:el('timeframe').value.startsWith('S'),rightOffset:8,barSpacing:7},crosshair:{mode:L.CrosshairMode.Normal},localization:{locale:'en-US'}});
     const priceFormat={type:'price',precision:market?.digits??5,minMove:market?.tick_size||10**-(market?.digits??5)};
     chart.subscribeClick(event=>{const item=analysisMarkerItems.get(event.hoveredObjectId);if(item&&tool==='cursor'){if(item.historical)jumpAnalysisEvent(item);else inspectAnalysis(item);}});
@@ -602,13 +603,25 @@
     });
     panel.replaceChildren(status,...rows,text('small','* Required for alignment'));
   }
+  function renderNoWick(){
+    const enabled=el('no-wick').checked,candles=el('style').value==='candles';
+    const markers=enabled&&candles?A.noWickMarkers(bars):[],key=JSON.stringify(markers);
+    if(main&&key!==noWickKey){
+      if(!noWickMarkers&&markers.length&&L.createSeriesMarkers)noWickMarkers=L.createSeriesMarkers(main,[],{autoScale:false});
+      noWickMarkers?.setMarkers(markers);noWickKey=key;
+    }
+    const node=el('no-wick-status');node.hidden=!enabled;
+    const label=!candles?'No Wick · switch to Candles':`No Wick · ↑ ${markers.filter(marker=>marker.shape==='arrowUp').length} · ↓ ${markers.filter(marker=>marker.shape==='arrowDown').length} · closed candles`;
+    if(node.textContent!==label)node.textContent=label;
+    node.title='Green up: bullish open equals low. Red down: bearish open equals high. Exact broker prices; dojis and the forming candle are excluded.';
+  }
   function renderMarket(range){
     if(!main)return;
-    if(!bars.length){el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','No candle history available.'),text('small','Try another market or interval in MT5.'));return;}
+    if(!bars.length){renderNoWick();el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','No candle history available.'),text('small','Try another market or interval in MT5.'));return;}
     const first=lastChartKey!==workspaceKey();const visible=range||(!first?visibleDrawingRange():state.views[workspaceKey()]);
     main.applyOptions({priceFormat:{type:'price',precision:market.digits,minMove:market.tick_size||10**-market.digits}});
     for(const name of ['sma','ema','bbMiddle','bbUpper','bbLower'])overlays[name]?.applyOptions({priceFormat:{type:'price',precision:market.digits,minMove:market.tick_size||10**-market.digits}});
-    main.setData(el('style').value==='line'?bars.map(b=>({time:b.time,value:b.close})):bars);
+    main.setData(el('style').value==='line'?bars.map(b=>({time:b.time,value:b.close})):bars);renderNoWick();
     const input=A.values(bars),put=(name,series)=>overlays[name]?.setData(A.points(bars,series));
     put('sma',A.sma(input,20));put('ema',A.ema(input,50));
     if(overlays.bbMiddle){const bb=A.bollinger(input);put('bbMiddle',bb.middle);put('bbUpper',bb.upper);put('bbLower',bb.lower);}
@@ -627,7 +640,7 @@
     lastChartKey=workspaceKey();renderAnalysis();renderChartReview();updateOrderHint();syncDraftLines();updateSelectionPrices();primitive.update();el('chart-empty').hidden=true;
   }
   function setTool(value){finishConditionDrag(true);conditionPick=null;finishDrawingDrag(true);selectDrawing(-1);tool=value;pending=null;document.querySelectorAll('[data-drawing]').forEach(b=>{b.classList.toggle('selected',b.dataset.drawing===value);b.setAttribute('aria-pressed',String(b.dataset.drawing===value));});chart?.applyOptions({handleScroll:value==='cursor',handleScale:{axisPressedMouseMove:true,mouseWheel:value==='cursor',pinch:value==='cursor'}});el('chart').style.cursor=value==='cursor'?'crosshair':'copy';el('tool-hint').textContent=value==='cursor'?'Scroll to zoom · click drawings to select · drag empty space to pan':value==='level'?'Click anywhere in the price pane to place a full-width level':value==='horizontal'?'Click the start price, then the end point for a horizontal segment':isPosition({type:value})?'Click to place entry · drag entry, target, stop or width handles':'Click two anchors · Escape cancels';primitive?.update();}
-  function clearMarket(){clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;renderTrendDashboard(null);queueTicketEstimate();bars=[];renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
+  function clearMarket(){clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;renderTrendDashboard(null);queueTicketEstimate();bars=[];renderNoWick();renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
   function selectionChanged(){revision++;clearMarket();setTool('cursor');persist();renderWatchlist();refresh();}
   function chooseSymbol(symbol){if(!symbols.includes(symbol))return;el('symbol').value=symbol;el('search').value='';el('search-results').hidden=true;selectionChanged();}
   function renderWatchlist(){
