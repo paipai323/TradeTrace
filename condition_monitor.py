@@ -454,7 +454,7 @@ class ConditionMonitor:
             if self.keep_awake:self.keep_awake.close()
 
     def _sync_keep_awake(self):
-        if self.keep_awake:return self.keep_awake.update(0 if self._closing else sum(runner.run['phase'] in self.ACTIVE for runner in self.runners.values())+(self.strategies.active_count() if getattr(self,'strategies',None) else 0))
+        if self.keep_awake:return self.keep_awake.update(0 if self._closing else sum(runner.run['phase'] in self.ACTIVE for runner in self.runners.values())+(self.strategies.active_count() if getattr(self,'strategies',None) else 0)+(self.desktop_alerts.active_count() if getattr(self,'desktop_alerts',None) else 0))
         return dict(enabled=False,requested=False,needed=0,state='unavailable',power_source='unknown',message='Keep-awake protection not configured.')
 
     def configure_keep_awake(self,body):

@@ -18,6 +18,7 @@ from ea_bridge import EABridge
 from strategy_bridge import Strategies
 from server_strategy import ServerStrategies
 from external_eas import ExternalEAs
+from no_wick_alerts import NoWickAlerts, MT5NoWickFeed
 from condition_monitor import ConditionMonitor
 from keep_awake import KeepAwake
 from restart_resume import RestartPolicy
@@ -33,11 +34,13 @@ native_strategies=Strategies(condition_monitor.ea_bridge,Path(__file__).parent/'
 strategies=ServerStrategies(terminal,condition_monitor,Path(__file__).parent/'.local'/'server-strategies.json',native=native_strategies)
 condition_monitor.strategies=strategies
 external_eas=ExternalEAs(terminal,condition_monitor.ea_bridge,Path(__file__).parent/'.local'/'external-eas')
+no_wick_alerts=NoWickAlerts(MT5NoWickFeed(terminal),Path(__file__).parent/'.local'/'no-wick-alerts.json',api_lock)
+condition_monitor.desktop_alerts=no_wick_alerts
 VERSION = '1.18.0'
 APP_ID = 'local-mt5-replay'
 APP_ROOT = Path(__file__).resolve().parent
 BUILD = hashlib.sha256(b''.join((APP_ROOT / f).read_bytes() for f in
-    ['external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
+    ['no_wick_alerts.py','desktop_notifications.py','static/no-wick-alerts.js','external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
 
 
 def health():
@@ -93,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         routes['/journal.js'] = ('journal.js', 'text/javascript')
         routes['/journal.css'] = ('journal.css', 'text/css')
         routes['/terminal-conditions.js'] = ('terminal-conditions.js', 'text/javascript')
+        routes['/no-wick-alerts.js'] = ('no-wick-alerts.js', 'text/javascript')
         routes['/external-eas.js'] = ('external-eas.js', 'text/javascript')
         routes['/terminal-strategy.js'] = ('terminal-strategy.js', 'text/javascript')
         routes['/terminal.js'] = ('terminal.js', 'text/javascript')
@@ -162,7 +166,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length < limit:
                 raise ValueError('Invalid request length')
             body = json.loads(self.rfile.read(length))
-            if self.path.startswith('/api/external-eas/'):
+            if self.path.startswith('/api/no-wick-alerts/'):
+                if not isinstance(body,dict):raise ValueError('Invalid alert request.')
+                action=self.path.rsplit('/',1)[1]
+                method={'status':lambda body:no_wick_alerts.status(),'save':no_wick_alerts.save,'start':no_wick_alerts.start,'stop':no_wick_alerts.stop,'test':no_wick_alerts.test}.get(action)
+                if not method:raise ValueError('Unknown No Wick action.')
+                result=method(body)
+            elif self.path.startswith('/api/external-eas/'):
                 if not isinstance(body,dict):raise ValueError('Invalid EA manager request.')
                 action=self.path.rsplit('/',1)[1]
                 method={'status':lambda body:external_eas.status(),'import':external_eas.import_file,'install':external_eas.install,'preset':external_eas.preset,'start':external_eas.start,'stop':external_eas.stop,'exposure':external_eas.exposure,'sync':external_eas.sync}.get(action)
@@ -313,6 +323,7 @@ if __name__ == '__main__':
         print(f'Port {args.port} is occupied by an older replay version or another app. Close the old replay console and run Start.cmd again. No process was stopped.', flush=True)
         raise SystemExit(1)
     condition_monitor.launch()
+    no_wick_alerts.launch()
     url = f'http://127.0.0.1:{server.server_port}'
     print(f'MT5 Replay {VERSION} ({BUILD}): {url}  (Ctrl+C to stop)', flush=True)
     if not args.no_browser:
@@ -324,6 +335,7 @@ if __name__ == '__main__':
             for command in sys.stdin:
                 if command.strip().lower() == 'stop':
                     break
+            no_wick_alerts.close()
             backtests.close()
             condition_monitor.begin_shutdown()
             server.shutdown()
@@ -333,6 +345,7 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         pass
     finally:
+        no_wick_alerts.close()
         backtests.close()
         condition_monitor.begin_shutdown()
         server.server_close()

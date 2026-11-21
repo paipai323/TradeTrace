@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),{spawn}=require('node:child_process');
+const root=path.resolve(__dirname,'..'),folder=fs.mkdtempSync(path.join(root,'work/nw-http-')),port=18926,url=`http://127.0.0.1:${port}`;
+const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/no_wick_http_fixture.py','--port',String(port),'--folder',folder],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
+(async()=>{await new Promise((resolve,reject)=>{server.stdout.on('data',s=>{if(s.toString().includes('http://'))resolve();});server.stderr.on('data',s=>process.stderr.write(s));server.on('error',reject);server.on('exit',code=>reject(Error('Fixture exited '+code)));setTimeout(()=>reject(Error('Startup timeout')),15000).unref();});
+const html=await(await fetch(url)).text(),token=html.match(/name="replay-token" content="([^"]+)"/)[1];
+const post=(action,body={},auth=true)=>fetch(url+'/api/no-wick-alerts/'+action,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{'X-Replay-Token':token}:{})},body:JSON.stringify(body)});
+assert.equal((await post('start',{},false)).status,403);const status=await(await post('status')).json();assert.equal(status.connection.connected,true);
+const body={expected_account:'123',expected_server:'Demo',expected_terminal_data_path:'C:/MT5',config:{...status.config,symbols:[{symbol:'EURUSD',mode:'shared'}]}};
+assert.equal((await post('save',body)).status,200);assert.equal((await(await post('status')).json()).state.phase,'stopped');assert.equal((await(await post('start',body)).json()).state.phase,'running');assert.equal((await post('test',body)).status,200);
+let sent=false;for(let n=0;n<30;n++){const state=await(await post('status')).json();if(state.state.events.some(event=>event.type==='notification_requested')){sent=true;break;}await new Promise(resolve=>setTimeout(resolve,100));}assert.equal(sent,true);assert.equal((await(await post('stop',body)).json()).state.phase,'stopped');assert.equal((await post('start',{...body,expected_terminal_data_path:'C:/Other'})).status,400);console.log('Server desktop alert HTTP passed: CSRF, save vs start, background notification dispatch, Stop and identity guards. Fake Windows notifications.');
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>server.kill());

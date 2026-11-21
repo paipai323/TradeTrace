@@ -1,0 +1,184 @@
+"""Server-owned No Wick alerts. Read-only MT5 data; no EAs, orders or browser permission."""
+import copy
+from collections import deque
+from datetime import datetime,timezone
+import json
+import math
+from pathlib import Path
+import secrets
+import threading
+import time
+from ea_bridge import atomic,read_json
+from desktop_notifications import WindowsDesktopNotifier
+
+FRAMES=['M1','M2','M3','M4','M5','M6','M10','M12','M15','M20','M30','H1','H2','H3','H4','H6','H8','H12','D1','W1','MN1']
+def default_config():return dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[],channels=dict(desktop=True,sound=True))
+def settings(value):
+ if not isinstance(value,dict) or value.get('direction') not in ('BULL','BEAR','BOTH'):raise ValueError('Choose bullish, bearish or both.')
+ frames=value.get('timeframes')
+ if not isinstance(frames,list) or not 1<=len(frames)<=8 or any(not isinstance(frame,str) or frame not in FRAMES for frame in frames) or len(set(frames))!=len(frames):raise ValueError('Choose 1–8 different native MT5 timeframes.')
+ return dict(timeframes=frames[:],direction=value['direction'])
+def validate_config(value,known):
+ if not isinstance(value,dict):raise ValueError('Invalid No Wick settings.')
+ shared=settings(value.get('shared'));rows=value.get('symbols');channels=value.get('channels')
+ if not isinstance(rows,list) or len(rows)>30:raise ValueError('Select up to 30 symbols.')
+ if not isinstance(channels,dict) or set(channels)!={'desktop','sound'} or any(type(v) is not bool for v in channels.values()) or not any(channels.values()):raise ValueError('Enable desktop notifications or sound.')
+ clean=[];pairs=[];seen=set()
+ for row in rows:
+  if not isinstance(row,dict) or row.get('symbol') not in known or row.get('mode') not in ('shared','custom'):raise ValueError('Choose a valid broker symbol and shared/custom mode.')
+  symbol=row['symbol']
+  if symbol in seen:raise ValueError('A symbol can be selected only once.')
+  seen.add(symbol);effective=settings(row.get('settings')) if row['mode']=='custom' else shared;item=dict(symbol=symbol,mode=row['mode'])
+  if row['mode']=='custom':item['settings']=effective
+  clean.append(item);pairs.extend(dict(symbol=symbol,timeframe=frame,direction=effective['direction']) for frame in effective['timeframes'])
+ if len(pairs)>100:raise ValueError('Maximum 100 symbol/timeframe combinations.')
+ return dict(shared=shared,symbols=clean,channels=copy.deepcopy(channels)),pairs
+
+def same_identity(a,b):return (a.get('account'),a.get('server'))==(b.get('account'),b.get('server')) and str(a.get('terminal_data_path','')).replace('\\','/').casefold().rstrip('/')==str(b.get('terminal_data_path','')).replace('\\','/').casefold().rstrip('/')
+class MT5NoWickFeed:
+ def __init__(self,terminal):self.terminal=terminal
+ def context(self,symbols=True):
+  bridge=self.terminal.bridge;mt=bridge.mt
+  if mt is None:raise ConnectionError('Connect to MT5 first.')
+  account=mt.account_info();info=mt.terminal_info()
+  if account is None or info is None:raise ConnectionError('MT5 connection unavailable.')
+  return dict(account=str(account.login),server=account.server,terminal_data_path=info.data_path,broker_connected=bool(info.connected),symbols=[item.name for item in (mt.symbols_get() or [])] if symbols else [])
+ def read(self,pair):
+  context=self.context(False)
+  if not context['broker_connected']:raise ConnectionError('MT5 broker disconnected.')
+  mt=self.terminal.bridge.mt;symbol=pair['symbol'];frame=getattr(mt,'TIMEFRAME_'+pair['timeframe'])
+  if not mt.symbol_select(symbol,True):raise ValueError('Broker symbol unavailable.')
+  tick=mt.symbol_info_tick(symbol);rates=mt.copy_rates_from_pos(symbol,frame,0,2)
+  if tick is None or rates is None or len(rates)!=2:raise ValueError('Waiting for broker candle history.')
+  current=self.context(False);return dict(**current,quote_time=tick.time,bars=[{key:float(row[key]) if key!='time' else int(row[key]) for key in ('time','open','high','low','close')} for row in rates])
+class NoWickAlerts:
+ def __init__(self,feed,path,api_lock,notifier=None,clock=time.time):
+  self.feed=feed;self.path=Path(path);self.api_lock=api_lock;self.lock=threading.RLock();self.notifier=notifier or WindowsDesktopNotifier();self.clock=clock;self.drafts={};self.warning='';self.events=deque(maxlen=100);self.queue=deque(maxlen=100);self.running=False;self.phase='stopped';self.message='Select symbols and click Start.';self.pairs=[];self.cursor=0;self.generation=0;self.revision='';self.run_context=None;self.last_context=None;self.last_tick=None;self.active_config=None;self.last_dispatch=None;self.shutdown=threading.Event();self.threads=[]
+  if self.path.exists():
+   try:self.drafts=read_json(self.path,1048576)['drafts'];assert isinstance(self.drafts,dict)
+   except Exception:self.warning='Saved alert drafts could not be read. Monitoring remains stopped.';self.drafts={}
+ def _event(self,kind,message,**fields):self.events.append(dict(at=int(self.clock()*1000),type=kind,message=message,**fields))
+ def _key(self,ctx):return json.dumps([ctx['account'],ctx['server'],ctx['terminal_data_path']],separators=(',',':'))
+ def _context(self):
+  ctx=self.feed.context();self.last_context=ctx;return ctx
+ def _identity(self,body,allow_offline=False):
+  try:ctx=self._context()
+  except Exception:
+   if not allow_offline or not self.last_context:raise
+   ctx=self.last_context
+  expected=dict(account=body.get('expected_account'),server=body.get('expected_server'),terminal_data_path=body.get('expected_terminal_data_path'))
+  if not same_identity(ctx,expected):raise ValueError('MT5 account or terminal changed. Refresh before applying alerts.')
+  return ctx
+ def _draft(self,ctx):
+  value=copy.deepcopy(self.drafts.get(self._key(ctx),default_config()))
+  if not isinstance(value,dict):self.warning='Invalid saved alert draft; showing defaults.';return default_config()
+  if isinstance(value.get('channels'),dict) and 'push' in value['channels']:value['channels']=dict(desktop=True,sound=bool(value['channels'].get('sound',True)))
+  try:return validate_config(value,ctx['symbols'])[0]
+  except ValueError:self.warning='Saved settings are invalid or broker symbols changed. Showing defaults; current monitoring is unchanged.';return default_config()
+ def status(self):
+  with self.api_lock,self.lock:
+   connection=dict(connected=False,account=None,server=None,message='Connect MT5 to select symbols.');config=default_config();symbols=[]
+   try:
+    ctx=self._context();symbols=ctx['symbols'];connection.update(ctx,connected=ctx.get('broker_connected',True),message='TradeTrace server monitors these alerts. The browser may close.');config=self._draft(ctx)
+   except Exception as error:
+    if self.last_context:connection.update(self.last_context);config=self._draft(self.last_context)
+    connection.update(connected=False,message=str(error))
+   public=[{key:p[key] for key in ('symbol','timeframe','direction','state')} for p in self.pairs]
+   return dict(connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue),events=list(self.events)),config=config,symbols=symbols,frames=FRAMES,warning=self.warning)
+ def save(self,body):
+  with self.api_lock,self.lock:
+   ctx=self._identity(body);config,_=validate_config(body.get('config'),ctx['symbols']);drafts=copy.deepcopy(self.drafts);drafts[self._key(ctx)]=config;atomic(self.path,dict(version=1,drafts=drafts));self.drafts=drafts;self.warning='';return self.status()
+ def start(self,body):
+  with self.api_lock,self.lock:
+   if self.shutdown.is_set():raise ValueError('Server is shutting down.')
+   ctx=self._identity(body);config,pairs=validate_config(body.get('config'),ctx['symbols'])
+   if not ctx.get('broker_connected',True):raise ValueError('Connect MT5 to its broker before Start.')
+   if not pairs:raise ValueError('Select at least one symbol.')
+   self.save(body);self.generation+=1;self.queue.clear();self.running=True;self.phase='running';self.revision=secrets.token_hex(12);self.run_context=ctx;self.active_config=config;self.cursor=0;self.last_tick=self.clock();self.pairs=[dict(**p,closed=0,forming=0,watermark=0,observed=None,state='Establishing a fresh baseline') for p in pairs];self.message='Monitoring new closed candles in the TradeTrace server. Browser may close.';self._event('started',self.message);return self.status()
+ def stop(self,body):
+  with self.api_lock,self.lock:
+   self._identity(body,True);self._stop('Stopped by user.');return self.status()
+ def _stop(self,message):self.running=False;self.phase='stopped';self.message=message;self.generation+=1;self.queue.clear();self._event('stopped',message)
+ def test(self,body):
+  with self.api_lock,self.lock:
+   ctx=self._identity(body,True);config,_=validate_config(body.get('config'),ctx['symbols'])
+   if len(self.queue)>=100:raise ValueError('Notification queue is full. Wait before sending a test.')
+   self.queue.append(dict(test=True,generation=self.generation,at=self.clock(),channels=config['channels'],message='TradeTrace desktop notification test. No Wick alerts can run with the browser closed.'));self._event('test_requested','Desktop test queued.');return self.status()
+ def _baseline(self):
+  for pair in self.pairs:pair.update(closed=0,forming=0,observed=None,state='Reconnecting; fresh baseline required')
+  self.generation+=1;self.queue.clear()
+ def tick(self):
+  with self.api_lock,self.lock:
+   if not self.running or not self.pairs:return
+   now=self.clock()
+   if self.last_tick is not None and (now<self.last_tick or now-self.last_tick>30):self._baseline();self._event('gap','Polling gap: missed candles skipped.')
+   self.last_tick=now;pair=self.pairs[self.cursor];self.cursor=(self.cursor+1)%len(self.pairs)
+   try:
+    data=self.feed.read(pair)
+    if not same_identity(data,self.run_context):self._stop('MT5 account or terminal changed. Explicit Start required.');return
+    quote=data['quote_time']
+    if not isinstance(quote,(int,float)) or not math.isfinite(quote) or not -5<=now-quote<=30:raise ValueError('Waiting for fresh broker quotes.')
+    bars=data['bars']
+    if len(bars)!=2:raise ValueError('Waiting for broker candle history.')
+    candle,forming=bars;closed,opened=candle['time'],forming['time']
+    if not all(math.isfinite(candle[k]) for k in ('time','open','high','low','close')) or opened<=closed or closed<=0 or candle['high']<max(candle['open'],candle['close']) or candle['low']>min(candle['open'],candle['close']):raise ValueError('Invalid broker candle data.')
+    self.phase='running';self.message='Monitoring new closed candles in the TradeTrace server. Browser may close.'
+    if pair['observed'] is not None and now-pair['observed']>30:pair.update(closed=0,forming=0)
+    pair['observed']=now;pair['state']='Monitoring new closed candles'
+    if not pair['closed']:pair.update(closed=closed,forming=opened,watermark=max(pair['watermark'],closed));return
+    if pair['closed']==closed:return
+    continuous=pair['forming']==closed and closed>pair['closed'];unclaimed=closed>pair['watermark'];pair.update(closed=closed,forming=opened,watermark=max(pair['watermark'],closed))
+    if not continuous:pair['state']='Missed/revised candles skipped';return
+    if not unclaimed:return
+    direction='BULL' if candle['close']>candle['open'] and candle['low']==candle['open'] else 'BEAR' if candle['close']<candle['open'] and candle['high']==candle['open'] else None
+    if direction is None or pair['direction'] not in ('BOTH',direction):return
+    close_time=datetime.fromtimestamp(opened,timezone.utc).strftime('%Y-%m-%d %H:%M UTC');message=f"{pair['symbol']} · {pair['timeframe']} · {'Bullish' if direction=='BULL' else 'Bearish'} No Wick · closed {close_time}"
+    if len(self.queue)>=100:self._event('dropped','Notification queue full.',symbol=pair['symbol'],timeframe=pair['timeframe']);return
+    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed)
+   except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
+   except Exception as error:pair.update(closed=0,forming=0,observed=None,state=str(error))
+ def dispatch_once(self):
+  with self.api_lock,self.lock:
+   now=self.clock()
+   if self.queue and self.running:
+    if self.last_tick is not None and (now<self.last_tick or now-self.last_tick>30):self._baseline();self._event('gap','Old pre-sleep notifications skipped.');return
+    try:ctx=self.feed.context(False)
+    except Exception:self._baseline();self.phase='paused';self.message='MT5 unavailable; waiting for fresh candles.';return
+    if not same_identity(ctx,self.run_context):self._stop('MT5 account or terminal changed. Explicit Start required.');return
+    if not ctx.get('broker_connected',True):self._baseline();self.phase='paused';self.message='MT5 broker disconnected; waiting for fresh candles.';return
+   if self.last_dispatch is not None and 0<=now-self.last_dispatch<2:return
+   batch=[]
+   while self.queue and len(batch)<8:
+    item=self.queue.popleft()
+    if item['generation']!=self.generation or not(item['test'] or self.running):continue
+    if not 0<=now-item['at']<=120:self._event('expired','Old queued notification skipped.');continue
+    if batch and (item['channels']!=batch[0]['channels'] or item['test']!=batch[0]['test']):self.queue.appendleft(item);break
+    batch.append(item)
+   if not batch:return
+   self.last_dispatch=now;title='TradeTrace · Desktop test' if batch[0]['test'] else 'TradeTrace · No Wick' if len(batch)==1 else f'TradeTrace · {len(batch)} No Wick alerts';message='\n'.join(item['message'] for item in batch)
+   if len(message)>255:message=message[:215]+'… Full signal details in TradeTrace.'
+   try:self.notifier.notify(title,message,**batch[0]['channels']);self._event('notification_requested',f'Windows notification requested for {len(batch)} alert(s). Windows notification settings control banner/sound display.')
+   except Exception as error:self._event('notification_failed',str(error)+' No automatic retry.')
+ def active_count(self):
+  with self.lock:return int(self.running)
+ def launch(self):
+  if self.threads:return
+  def scan():
+   while not self.shutdown.wait(.1):
+    try:self.tick()
+    except Exception as error:
+     with self.lock:self._event('scan_error',str(error))
+  def notify():
+   try:
+    while not self.shutdown.wait(.1):
+     try:self.notifier.pump();self.dispatch_once()
+     except Exception as error:
+      with self.lock:self._event('desktop_error',str(error))
+      self.notifier.close()
+   finally:self.notifier.close()
+  for target,name in ((scan,'no-wick-monitor'),(notify,'desktop-notifications')):
+   thread=threading.Thread(target=target,name=name,daemon=True);self.threads.append(thread);thread.start()
+ def close(self):
+  self.shutdown.set()
+  with self.lock:self.running=False;self.queue.clear()
+  for thread in self.threads:thread.join(timeout=5)
