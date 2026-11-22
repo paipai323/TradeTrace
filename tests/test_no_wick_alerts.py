@@ -90,3 +90,55 @@ class AlertsTests(unittest.TestCase):
   conditions=ConditionMonitor(None,threading.RLock(),keep_awake=Awake());conditions.desktop_alerts=self.manager
   self.single();self.assertEqual(conditions.status()['keep_awake']['needed'],1)
   self.manager.stop(self.body);self.assertEqual(conditions.status()['keep_awake']['needed'],0)
+
+class Phone:
+ def __init__(self):self.revision=0;self.sent=[];self.configured=True;self.failure=False;self.hook=None
+ def status(self):return dict(configured=self.configured,chat_id='1234',message='Saved')
+ def save(self,body):self.configured=True;self.revision+=1
+ def forget(self):self.configured=False;self.revision+=1
+ def send(self,message,revision=None):
+  if self.hook:self.hook()
+  if self.failure:raise ValueError('Telegram connection failed. No automatic retry.')
+  if revision!=self.revision:raise ValueError('Connection changed')
+  self.sent.append(message)
+class PhoneAlertsTests(AlertsTests):
+ def setUp(self):
+  super().setUp();self.phone=Phone();self.manager.telegram=self.phone;self.config['channels']['telegram']=True
+ def test_phone_only_channel_and_backward_compatible_desktop_config(self):
+  self.config['channels'].update(desktop=False,sound=False);self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once();self.manager.dispatch_telegram_once();self.assertEqual(len(self.phone.sent),1);self.assertEqual(self.notifier.sent,[]);self.assertIn('closed',self.phone.sent[0])
+ def test_phone_failure_does_not_block_desktop_or_retry(self):
+  self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once();self.phone.failure=True;self.manager.dispatch_telegram_once();self.phone.failure=False;self.manager.dispatch_telegram_once();self.assertEqual(len(self.notifier.sent),1);self.assertEqual(self.phone.sent,[]);self.assertIn('telegram_failed',str(self.manager.status()))
+ def test_desktop_failure_does_not_drop_phone_alert(self):
+  self.single();self.manager.tick();self.next(900,1200);self.notifier.failure=True;self.manager.dispatch_once();self.manager.dispatch_telegram_once();self.assertEqual(len(self.phone.sent),1)
+ def test_stop_account_change_and_sleep_cancel_phone_queue(self):
+  for change in ('stop','account','sleep','credentials'):
+   self.feed.account='123';self.feed.closed=600;self.feed.forming=900;self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once()
+   if change=='stop':self.manager.stop(self.body)
+   if change=='account':self.feed.account='456'
+   if change=='sleep':self.now+=35
+   if change=='credentials':self.phone.revision+=1
+   self.manager.dispatch_telegram_once();self.assertEqual(self.phone.sent,[],change)
+ def test_network_send_holds_neither_manager_nor_mt5_lock(self):
+  def hook():
+   completed=threading.Event()
+   def check():
+    with self.manager.api_lock,self.manager.lock:completed.set()
+   thread=threading.Thread(target=check);thread.start();self.assertTrue(completed.wait(1),'Telegram must not block MT5');thread.join()
+  self.phone.hook=hook;self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once();self.manager.dispatch_telegram_once();self.assertEqual(len(self.phone.sent),1)
+ def test_telegram_test_does_not_arm_monitoring(self):
+  self.manager.telegram_test(self.body);self.manager.dispatch_telegram_once();self.assertEqual(len(self.phone.sent),1);self.assertEqual(self.manager.active_count(),0)
+ def test_no_phone_channel_without_saved_connection(self):
+  self.phone.configured=False
+  with self.assertRaisesRegex(ValueError,'Telegram'):self.single()
+
+ def test_transfer_preserves_original_detection_age(self):
+  self.single();self.manager.tick();self.next(900,1200);self.now+=20;self.manager.last_tick=self.now;self.manager.dispatch_once();self.now+=101;self.manager.last_tick=self.now;self.manager.dispatch_telegram_once();self.assertEqual(self.phone.sent,[])
+
+ def test_alert_includes_utc_and_bangkok_time_with_date_rollover(self):
+  from datetime import datetime,timezone
+  self.single();self.manager.tick()
+  candle_close=int(datetime(2026,11,21,20,15,tzinfo=timezone.utc).timestamp())
+  self.next(900,candle_close);self.manager.dispatch_once();self.manager.dispatch_telegram_once()
+  for message in (self.notifier.sent[0][1],self.phone.sent[0]):
+   self.assertIn('2026-11-21 20:15 UTC',message)
+   self.assertIn('2026-11-22 03:15 Bangkok (UTC+7)',message)

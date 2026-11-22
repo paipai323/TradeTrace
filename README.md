@@ -609,3 +609,23 @@ Only newly observed closed candles qualify (bullish open = low; bearish open = h
 Browser chime volume defaults to 80% (previously a fixed 18% gain). Use the Browser sound Volume slider (0–100%) and Test sound to adjust it. The setting is saved per browser; zero mutes the chime. The output is capped at full scale rather than amplified past it.
 
 **Say triggered timeframe** adds a browser voice announcement to each new No Wick chime, for example “Bullish No Wick. 15 minute timeframe triggered.” Multiple triggered timeframes are grouped, speech is serialized, and disabling browser sound or switching accounts cancels old speech. Test sound & voice previews M15 without starting monitoring. The voice uses the same volume slider, prefers a local English browser/Windows voice, and falls back to the chime with a visible message if speech is unavailable. Its toggle is saved per browser.
+
+
+### Telegram phone alerts for No Wick
+
+Open **Tools → No Wick alerts → Connect Telegram to my phone**. Create a dedicated bot using [BotFather](https://t.me/BotFather), paste its token, open your bot chat and press Start. Use **Find chat ID**, select your private chat and **Save connection**. **Send test notification** queues a test without starting monitoring. Enable **Telegram · my phone**, choose symbols/timeframes and **Apply & start**. Existing shared/custom settings also apply to Telegram.
+
+Connection secrets are stored in `.local/no-wick-telegram.bin` using Windows user-scoped encryption; tokens are never returned by status or stored in browser storage. Blank token keeps the saved token. **Forget connection** removes it. The connection is shared by No Wick alerts on this computer; monitoring remains scoped to the current MT5 account/terminal.
+
+Telegram delivery uses the official HTTPS Bot API in its own thread, outside MT5 locks. Desktop delivery remains independent. Successful API acceptance is shown in Recent alerts; phone notification settings determine actual display and sound. Delivery failures are visible and are not automatically retried. Queued signals are skipped after stop, account changes, stale data or sleep gaps; in-flight messages cannot be recalled. No history replay. Server restart restores drafts disarmed.
+
+Works with the browser closed while TradeTrace server, MT5, laptop and internet remain running. This does not provide monitoring during shutdown or sleep. Telegram test/delivery requires your own bot credentials; no MT5 helper is needed. API reference: https://core.telegram.org/bots/api#sendmessage
+
+
+### Manual pending-order expiry
+
+In the manual Order ticket choose **Pending → Expiry → After candle closes**, a count (1–1000), and M1/M5/M15/M30/H1/H4/D1. The current partial broker candle counts as the first. Example: review at 10:07 for 3 M15 closes gives 10:45. **Review order** shows and freezes the exact Bangkok deadline; confirmation keeps that deadline, even across a candle boundary. An expired review deadline requires a new review.
+
+This is a scheduled time deadline, including hours when the market is closed; it does not wait for N actual candles to be printed. The current broker candle must be fresh for calculation. The broker must support specified pending-order expiry for that symbol. Unsupported expiry is blocked with no GTC or local cancellation fallback. After broker acceptance, TradeTrace, MT5 and the laptop may close. If filled first, expiry does not close the position. Broker rules determine final processing.
+
+The Pending orders table displays the broker-reported expiry in Bangkok time. **Good till cancelled** remains the default. Editing an existing pending order preserves its original broker expiry. This setting applies only to new manual pending orders; automatic condition plans retain their own expiry settings.

@@ -1,7 +1,7 @@
 """Server-owned No Wick alerts. Read-only MT5 data; no EAs, orders or browser permission."""
 import copy
 from collections import deque
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 import json
 import math
 from pathlib import Path
@@ -10,6 +10,8 @@ import threading
 import time
 from ea_bridge import atomic,read_json
 from desktop_notifications import WindowsDesktopNotifier
+from credentials import KeyStore
+from telegram_notifications import TelegramNotifications
 
 FRAMES=['M1','M2','M3','M4','M5','M6','M10','M12','M15','M20','M30','H1','H2','H3','H4','H6','H8','H12','D1','W1','MN1']
 def default_config():return dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[],channels=dict(desktop=True,sound=True))
@@ -22,7 +24,7 @@ def validate_config(value,known):
  if not isinstance(value,dict):raise ValueError('Invalid No Wick settings.')
  shared=settings(value.get('shared'));rows=value.get('symbols');channels=value.get('channels')
  if not isinstance(rows,list) or len(rows)>30:raise ValueError('Select up to 30 symbols.')
- if not isinstance(channels,dict) or set(channels)!={'desktop','sound'} or any(type(v) is not bool for v in channels.values()) or not any(channels.values()):raise ValueError('Enable desktop notifications or sound.')
+ if not isinstance(channels,dict) or not {'desktop','sound'}<=set(channels)<= {'desktop','sound','telegram'} or any(type(v) is not bool for v in channels.values()) or not any(channels.values()):raise ValueError('Enable desktop notifications, sound or Telegram.')
  clean=[];pairs=[];seen=set()
  for row in rows:
   if not isinstance(row,dict) or row.get('symbol') not in known or row.get('mode') not in ('shared','custom'):raise ValueError('Choose a valid broker symbol and shared/custom mode.')
@@ -52,8 +54,9 @@ class MT5NoWickFeed:
   if tick is None or rates is None or len(rates)!=2:raise ValueError('Waiting for broker candle history.')
   current=self.context(False);return dict(**current,quote_time=tick.time,bars=[{key:float(row[key]) if key!='time' else int(row[key]) for key in ('time','open','high','low','close')} for row in rates])
 class NoWickAlerts:
- def __init__(self,feed,path,api_lock,notifier=None,clock=time.time):
+ def __init__(self,feed,path,api_lock,notifier=None,clock=time.time,telegram=None):
   self.feed=feed;self.path=Path(path);self.api_lock=api_lock;self.lock=threading.RLock();self.notifier=notifier or WindowsDesktopNotifier();self.clock=clock;self.drafts={};self.warning='';self.events=deque(maxlen=100);self.queue=deque(maxlen=100);self.running=False;self.phase='stopped';self.message='Select symbols and click Start.';self.pairs=[];self.cursor=0;self.generation=0;self.revision='';self.run_context=None;self.last_context=None;self.last_tick=None;self.active_config=None;self.last_dispatch=None;self.shutdown=threading.Event();self.threads=[]
+  self.telegram=telegram or TelegramNotifications(KeyStore(self.path.with_name('no-wick-telegram.bin')));self.phone_queue=deque(maxlen=100);self.last_phone=None
   if self.path.exists():
    try:self.drafts=read_json(self.path,1048576)['drafts'];assert isinstance(self.drafts,dict)
    except Exception:self.warning='Saved alert drafts could not be read. Monitoring remains stopped.';self.drafts={}
@@ -84,7 +87,7 @@ class NoWickAlerts:
     if self.last_context:connection.update(self.last_context);config=self._draft(self.last_context)
     connection.update(connected=False,message=str(error))
    public=[{key:p[key] for key in ('symbol','timeframe','direction','state')} for p in self.pairs]
-   return dict(connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue),events=list(self.events)),config=config,symbols=symbols,frames=FRAMES,warning=self.warning)
+   return dict(telegram=self.telegram.status(),connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue)+len(self.phone_queue),events=list(self.events)),config=config,symbols=symbols,frames=FRAMES,warning=self.warning)
  def save(self,body):
   with self.api_lock,self.lock:
    ctx=self._identity(body);config,_=validate_config(body.get('config'),ctx['symbols']);drafts=copy.deepcopy(self.drafts);drafts[self._key(ctx)]=config;atomic(self.path,dict(version=1,drafts=drafts));self.drafts=drafts;self.warning='';return self.status()
@@ -94,19 +97,20 @@ class NoWickAlerts:
    ctx=self._identity(body);config,pairs=validate_config(body.get('config'),ctx['symbols'])
    if not ctx.get('broker_connected',True):raise ValueError('Connect MT5 to its broker before Start.')
    if not pairs:raise ValueError('Select at least one symbol.')
-   self.save(body);self.generation+=1;self.queue.clear();self.running=True;self.phase='running';self.revision=secrets.token_hex(12);self.run_context=ctx;self.active_config=config;self.cursor=0;self.last_tick=self.clock();self.pairs=[dict(**p,closed=0,forming=0,watermark=0,observed=None,state='Establishing a fresh baseline') for p in pairs];self.message='Monitoring new closed candles in the TradeTrace server. Browser may close.';self._event('started',self.message);return self.status()
+   if config['channels'].get('telegram') and not self.telegram.status()['configured']:raise ValueError('Save your Telegram connection first.')
+   self.save(body);self.generation+=1;self.queue.clear();self.phone_queue.clear();self.running=True;self.phase='running';self.revision=secrets.token_hex(12);self.run_context=ctx;self.active_config=config;self.cursor=0;self.last_tick=self.clock();self.pairs=[dict(**p,closed=0,forming=0,watermark=0,observed=None,state='Establishing a fresh baseline') for p in pairs];self.message='Monitoring new closed candles in the TradeTrace server. Browser may close.';self._event('started',self.message);return self.status()
  def stop(self,body):
   with self.api_lock,self.lock:
    self._identity(body,True);self._stop('Stopped by user.');return self.status()
- def _stop(self,message):self.running=False;self.phase='stopped';self.message=message;self.generation+=1;self.queue.clear();self._event('stopped',message)
+ def _stop(self,message):self.running=False;self.phase='stopped';self.message=message;self.generation+=1;self.queue.clear();self.phone_queue.clear();self._event('stopped',message)
  def test(self,body):
   with self.api_lock,self.lock:
    ctx=self._identity(body,True);config,_=validate_config(body.get('config'),ctx['symbols'])
    if len(self.queue)>=100:raise ValueError('Notification queue is full. Wait before sending a test.')
-   self.queue.append(dict(test=True,generation=self.generation,at=self.clock(),channels=config['channels'],message='TradeTrace desktop notification test. No Wick alerts can run with the browser closed.'));self._event('test_requested','Desktop test queued.');return self.status()
+   self.queue.append(dict(test=True,generation=self.generation,at=self.clock(),channels=config['channels'],message='TradeTrace notification test. No Wick alerts can run with the browser closed.'));self._event('test_requested','Desktop test queued.');return self.status()
  def _baseline(self):
   for pair in self.pairs:pair.update(closed=0,forming=0,observed=None,state='Reconnecting; fresh baseline required')
-  self.generation+=1;self.queue.clear()
+  self.generation+=1;self.queue.clear();self.phone_queue.clear()
  def tick(self):
   with self.api_lock,self.lock:
    if not self.running or not self.pairs:return
@@ -132,7 +136,7 @@ class NoWickAlerts:
     if not unclaimed:return
     direction='BULL' if candle['close']>candle['open'] and candle['low']==candle['open'] else 'BEAR' if candle['close']<candle['open'] and candle['high']==candle['open'] else None
     if direction is None or pair['direction'] not in ('BOTH',direction):return
-    close_time=datetime.fromtimestamp(opened,timezone.utc).strftime('%Y-%m-%d %H:%M UTC');message=f"{pair['symbol']} · {pair['timeframe']} · {'Bullish' if direction=='BULL' else 'Bearish'} No Wick · closed {close_time}"
+    close_utc=datetime.fromtimestamp(opened,timezone.utc);close_time=close_utc.strftime('%Y-%m-%d %H:%M UTC')+' / '+close_utc.astimezone(timezone(timedelta(hours=7))).strftime('%Y-%m-%d %H:%M Bangkok (UTC+7)');message=f"{pair['symbol']} · {pair['timeframe']} · {'Bullish' if direction=='BULL' else 'Bearish'} No Wick · closed {close_time}"
     if len(self.queue)>=100:self._event('dropped','Notification queue full.',symbol=pair['symbol'],timeframe=pair['timeframe']);return
     self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed)
    except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
@@ -156,9 +160,52 @@ class NoWickAlerts:
     batch.append(item)
    if not batch:return
    self.last_dispatch=now;title='TradeTrace · Desktop test' if batch[0]['test'] else 'TradeTrace · No Wick' if len(batch)==1 else f'TradeTrace · {len(batch)} No Wick alerts';message='\n'.join(item['message'] for item in batch)
+   if batch[0]['channels'].get('telegram'):
+    if self.telegram.status()['configured'] and len(self.phone_queue)<100:self.phone_queue.append(dict(message=title+'\n'+message,generation=self.generation,at=min(item['at'] for item in batch),test=batch[0]['test'],context=copy.deepcopy(self.run_context or self.last_context),revision=self.telegram.revision))
+    else:self._event('telegram_failed','Telegram is not configured or its queue is full. No automatic retry.')
+   if not (batch[0]['channels']['desktop'] or batch[0]['channels']['sound']):return
    if len(message)>255:message=message[:215]+'… Full signal details in TradeTrace.'
-   try:self.notifier.notify(title,message,**batch[0]['channels']);self._event('notification_requested',f'Windows notification requested for {len(batch)} alert(s). Windows notification settings control banner/sound display.')
+   try:self.notifier.notify(title,message,desktop=batch[0]['channels']['desktop'],sound=batch[0]['channels']['sound']);self._event('notification_requested',f'Windows notification requested for {len(batch)} alert(s). Windows notification settings control banner/sound display.')
    except Exception as error:self._event('notification_failed',str(error)+' No automatic retry.')
+ def telegram_find(self,body):
+  with self.api_lock,self.lock:self._identity(body,True)
+  chats=self.telegram.find_chats(body.get('token',''))
+  with self.api_lock,self.lock:
+   self._identity(body,True);result=self.status();result['chats']=chats;return result
+ def telegram_save(self,body):
+  with self.api_lock,self.lock:
+   self._identity(body,True);self.telegram.save(body);self.phone_queue.clear();return self.status()
+ def telegram_forget(self,body):
+  with self.api_lock,self.lock:
+   self._identity(body,True);self.telegram.forget();self.phone_queue.clear();return self.status()
+ def telegram_test(self,body):
+  with self.api_lock,self.lock:
+   ctx=self._identity(body,True)
+   if not self.telegram.status()['configured']:raise ValueError('Save your Telegram connection first.')
+   if len(self.phone_queue)>=100:raise ValueError('Telegram queue is full. Wait before sending a test.')
+   self.phone_queue.append(dict(message='TradeTrace · Telegram test. No Wick alerts can reach this phone with the browser closed.',generation=self.generation,at=self.clock(),test=True,context=copy.deepcopy(ctx),revision=self.telegram.revision));self._event('telegram_test_requested','Telegram test queued.');return self.status()
+ def dispatch_telegram_once(self):
+  # Only queue checks touch MT5 locks. HTTPS runs outside both locks.
+  with self.api_lock,self.lock:
+   now=self.clock()
+   if self.last_phone is not None and 0<=now-self.last_phone<2:return
+   if not self.phone_queue:return
+   item=self.phone_queue.popleft()
+   if item['generation']!=self.generation or not(item['test'] or self.running):return
+   if not 0<=now-item['at']<=120:self._event('telegram_skipped','Old Telegram alert skipped.');return
+   if not item['test'] and (self.last_tick is None or not 0<=now-self.last_tick<=30):self._baseline();self._event('gap','Old pre-sleep Telegram alerts skipped.');return
+   try:ctx=self.feed.context(False)
+   except Exception:self._event('telegram_skipped','MT5 unavailable; queued Telegram alert skipped.');return
+   if not same_identity(ctx,item['context']) or not ctx.get('broker_connected',True):self._event('telegram_skipped','MT5 connection changed; queued Telegram alert skipped.');return
+   if item['revision']!=self.telegram.revision:self._event('telegram_skipped','Telegram connection changed; queued alert skipped.');return
+   self.last_phone=now
+  try:
+   self.telegram.send(item['message'],revision=item['revision'])
+   with self.lock:self._event('telegram_sent','Telegram accepted the message. Phone notification settings control sound and display.')
+  except Exception as error:
+   # The transport only raises sanitized errors. Never log arbitrary exception URLs.
+   message=str(error) if isinstance(error,ValueError) and str(error).startswith('Telegram') else 'Telegram delivery failed. No automatic retry.'
+   with self.lock:self._event('telegram_failed',message)
  def active_count(self):
   with self.lock:return int(self.running)
  def launch(self):
@@ -176,9 +223,14 @@ class NoWickAlerts:
       with self.lock:self._event('desktop_error',str(error))
       self.notifier.close()
    finally:self.notifier.close()
-  for target,name in ((scan,'no-wick-monitor'),(notify,'desktop-notifications')):
+  def phone():
+   while not self.shutdown.wait(.1):
+    try:self.dispatch_telegram_once()
+    except Exception:
+     with self.lock:self._event('telegram_failed','Telegram delivery failed. No automatic retry.')
+  for target,name in ((scan,'no-wick-monitor'),(notify,'desktop-notifications'),(phone,'telegram-notifications')):
    thread=threading.Thread(target=target,name=name,daemon=True);self.threads.append(thread);thread.start()
  def close(self):
   self.shutdown.set()
-  with self.lock:self.running=False;self.queue.clear()
+  with self.lock:self.running=False;self.queue.clear();self.phone_queue.clear()
   for thread in self.threads:thread.join(timeout=5)

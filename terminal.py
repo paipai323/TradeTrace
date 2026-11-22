@@ -105,11 +105,12 @@ class Terminal:
                     bid=tick.bid, ask=tick.ask, quote_time=tick.time, digits=info.digits,
                     tick_size=info.trade_tick_size,point=info.point,stops_distance=info.trade_stops_level*info.point,
                     volume_min=info.volume_min, volume_max=info.volume_max, volume_step=info.volume_step,
+                    specified_expiry=bool(int(getattr(info,'expiration_mode',0))&4),
                     balance=account.balance, equity=account.equity, margin_free=account.margin_free,
                     currency=account.currency, account=str(account.login), server=account.server,
                     demo=account.trade_mode == mt.ACCOUNT_TRADE_MODE_DEMO,
                     orders=[dict(ticket=str(o.ticket),symbol=o.symbol,type=o.type,volume=o.volume_current,
-                                 price=o.price_open,sl=o.sl,tp=o.tp) for o in orders],
+                                 price=o.price_open,sl=o.sl,tp=o.tp,expires_at=int(getattr(o,'time_expiration',0))) for o in orders],
                     positions=[{k: str(getattr(p,k)) if k == 'ticket' else getattr(p,k) for k in fields} for p in positions])
 
     def exposure(self, body=None):
@@ -285,7 +286,27 @@ class Terminal:
         return dict(account=str(account.login),server=account.server,currency=account.currency,positions=recent[:100],
                     note='Last 30 days · up to 100 closed positions · net includes commission, swap and fees. Scale-ins, partial closes and reversals are omitted.')
 
-    def request(self, body, position=None, pending_order=None, *, broker_check=True):
+    def manual_pending_expiry(self,mt,info,body,pending,frozen=None):
+        value=body.get('pending_expiry')
+        if not isinstance(value,dict) or value.get('mode') not in ('GTC','CANDLES'):raise ValueError('Choose Good till cancelled or candle expiry.')
+        if value['mode']=='GTC':return None
+        if not pending or body.get('condition_entry'):raise ValueError('Candle expiry is only available for manual pending orders.')
+        frames={'M1':60,'M5':300,'M15':900,'M30':1800,'H1':3600,'H4':14400,'D1':86400}
+        frame=value.get('timeframe');count=value.get('candles')
+        if frame not in frames or type(count) is not int or not 1<=count<=1000:raise ValueError('Choose an expiry timeframe and 1–1000 whole candles.')
+        if not int(getattr(info,'expiration_mode',0))&4:raise ValueError('Broker does not support specified pending-order expiry for this symbol. Choose Good till cancelled or another symbol.')
+        now=self._order_clock()
+        if frozen is not None:
+            if type(frozen) is not int or frozen<=now:raise ValueError('Pending order expiry has passed. Review again.')
+            return frozen
+        rows=mt.copy_rates_from_pos(body['symbol'],getattr(mt,'TIMEFRAME_'+frame),0,1)
+        if rows is None or len(rows)!=1:raise ValueError('Current broker candle is unavailable. Wait for fresh candle data.')
+        try:start=float(rows[0]['time'])
+        except (KeyError,TypeError,ValueError):raise ValueError('Current broker candle is invalid.')
+        if not math.isfinite(start) or not start.is_integer() or start<=0 or not start<=now<start+frames[frame]:raise ValueError('Current broker candle is stale or invalid. Wait for fresh candle data.')
+        return int(start)+frames[frame]*count
+
+    def request(self, body, position=None, pending_order=None, *, broker_check=True, manual_expiration=None):
         if body.get('operation') == 'position-sltp':
             return self.position_request(body)
         if body.get('operation') == 'close':
@@ -353,6 +374,9 @@ class Terminal:
         request = dict(action=mt.TRADE_ACTION_PENDING if pending else mt.TRADE_ACTION_DEAL, symbol=symbol, volume=volume,
                        type=order_type,price=price, sl=sl, tp=tp, deviation=20,
                        type_time=mt.ORDER_TIME_GTC, type_filling=mt.ORDER_FILLING_RETURN if pending else filling, comment='TradeTrace close' if position is not None else 'TradeTrace')
+        if 'pending_expiry' in body:
+            expires=self.manual_pending_expiry(mt,info,body,pending,manual_expiration)
+            if expires is not None:request['type_time']=mt.ORDER_TIME_SPECIFIED;request['expiration']=expires
         if body.get('condition_expires_at') is not None:
             expires=body['condition_expires_at']
             if not pending or not isinstance(expires,int) or expires<=self._order_clock():raise ValueError('Retest order expiry has passed. Start again.')
@@ -485,6 +509,8 @@ class Terminal:
 
     def preview(self, body):
         request, account = self.request(body)
+        manual_expiration=request.get('expiration') if isinstance(body.get('pending_expiry'),dict) and body['pending_expiry'].get('mode')=='CANDLES' else None
+        if 'pending_expiry' in body:body={**body,'pending_expiry':dict(body['pending_expiry'])}
         resolved_kind=body.get('order_kind','MARKET')
         if resolved_kind=='PENDING':
             mt=self.bridge.mt
@@ -504,14 +530,14 @@ class Terminal:
         if len(self.previews) >= 100:
             raise ValueError('Too many previews. Wait a minute.')
         key = secrets.token_urlsafe(24)
-        self.previews[key] = dict(body=dict(body), request=dict(request), account=account.login, server=account.server, trade_mode=account.trade_mode, expires=now+60)
+        self.previews[key] = dict(body=dict(body), request=dict(request), manual_expiration=manual_expiration, account=account.login, server=account.server, trade_mode=account.trade_mode, expires=now+60)
         return dict(preview=key, request=request, order_kind=resolved_kind, account=str(account.login), server=account.server, demo=account.trade_mode == self.bridge.mt.ACCOUNT_TRADE_MODE_DEMO, expires_in=60)
 
     def submit(self, body):
         preview = self.previews.pop(str(body.get('preview', '')), None)
         if not preview or preview['expires'] < time.monotonic():
             raise ValueError('Preview expired or already used. Review a new order.')
-        request, account = self.request(preview['body'])
+        request, account = self.request(preview['body'],manual_expiration=preview.get('manual_expiration'))
         if (account.login, account.server, account.trade_mode) != (preview['account'], preview['server'], preview['trade_mode']):
             raise ValueError('Account changed. Review a new order.')
         closing=preview['body'].get('operation')=='close'
@@ -539,7 +565,7 @@ class Terminal:
                 pass # A failed refresh must never conceal a completed send.
         operation=preview['body'].get('operation') or ('pending' if preview['body'].get('order_kind','MARKET')!='MARKET' else 'open')
         response = dict(retcode=result.retcode, comment=result.comment, order=str(result.order), deal=str(result.deal),
-                    operation=operation,remaining_volume=remaining,
+                    operation=operation,remaining_volume=remaining,expires_at=request.get('expiration'),
                     price=result.price, volume=result.volume, requested_price=request.get('price'), order_type=request.get('type'),
                     message='Check MT5 positions/history for final execution status. Do not automatically retry.')
         if preview['body'].get('condition_entry') and result.retcode in (10008,10009,10010):
