@@ -240,7 +240,7 @@
       if(!node){node=document.createElement('div');const grip=text('button','');grip.type='button';grip.dataset.ticketGrip=item.field;grip.onpointerdown=event=>startTicketDrag(event,item.field,node._addY);node.append(grip);const remove=text('button','×');remove.type='button';remove.dataset.ticketRemove=item.field;remove.onclick=()=>{if(item.field==='order-price'){dismissTicketDraft();return;}el(item.field).value='';updateOrderKind();};node.append(remove);el('ticket-handles').append(node);ticketHandleNodes.set(item.field,node);}
       node._addY=item.add?item.addY:null;node.className='terminal-ticket-handle'+(item.add?' is-adder':'');node.style.setProperty('--level-color',item.color);node.style.top=item.top+'px';
       const grip=node.firstChild,price=Number.isFinite(item.price)?item.price.toFixed(market.digits):'';
-      const sizing=autoDraftSizing()?(ticketEstimateError?'2% equity · '+ticketEstimateError:!Number(el('sl').value)?'2% equity · add SL':ticketEstimate?.auto_volume?`${ticketEstimate.auto_volume} lots · 2% equity`:'2% equity · sizing…'):`${el('volume').value||'0'} lots`;
+      const sizing=autoDraftSizing()?(ticketEstimateError?equitySizingLabel()+' · '+ticketEstimateError:!Number(el('sl').value)?equitySizingLabel()+' · add SL':ticketEstimate?.auto_volume?`${ticketEstimate.auto_volume} lots · ${equitySizingLabel()}`:equitySizingLabel()+' · sizing…'):`${el('volume').value||'0'} lots`;
       grip.disabled=!!editingPosition&&item.field==='order-price';
       let label=item.add?item.title:item.field==='order-price'?`${el('side').value} ${el('order-kind').value==='MARKET'?'Market':inferredKind()||'Pending'} @ ${price} · ${sizing}`:`${item.title} @ ${price}`;
       if(!item.add&&item.field!=='order-price'&&Number.isFinite(ticketEstimate?.[item.field])&&!(autoDraftSizing()&&ticketEstimateError))label=`${item.field.toUpperCase()} @ ${price} · ${estimateMoney(ticketEstimate[item.field],ticketEstimate.currency)}`;
@@ -253,11 +253,14 @@
       node.style.left=Math.max(0,Math.min(item.left,size.width-node.offsetWidth-4))+'px';
     }
   }
-  function autoDraftSizing(){return !el('auto-plan-enabled')?.checked&&el('condition-sizing')?.value==='AUTO'&&!editingPosition&&!editingOrder;}
+  function equitySizingPercent(value=el('condition-sizing')?.value){return {AUTO:2,AUTO_1:1,AUTO_05:.5}[value]||0;}
+  function equitySizingLabel(value=el('condition-sizing')?.value){return equitySizingPercent(value)+'% equity';}
+  function restoreSizing(value){return ['AUTO','AUTO_1','AUTO_05'].includes(value)?value:'MANUAL';}
+  function autoDraftSizing(){return !el('auto-plan-enabled')?.checked&&equitySizingPercent()>0&&!editingPosition&&!editingOrder;}
   function draftEstimateBody(){
     if(!market||ticketDraftHidden||!el('show-ticket').checked)return null;
     const body={symbol:el('symbol').value,side:el('side').value,entry:entryReference(),volume:Number(el('volume').value),sl:Number(el('sl').value),tp:Number(el('tp').value)};
-    if(autoDraftSizing()){body.risk_auto=true;body.volume=market.volume_min;body.equity=market.equity;if(!body.sl)return null;}
+    if(autoDraftSizing()){body.risk_auto=true;body.risk_percent=equitySizingPercent();body.volume=market.volume_min;body.equity=market.equity;if(!body.sl)return null;}
     return Object.values(body).filter(v=>typeof v==='number').every(Number.isFinite)&&body.entry>0&&body.volume>0&&body.sl>=0&&body.tp>=0&&(body.sl||body.tp)?body:null;
   }
   function draftRiskReward(){
@@ -269,13 +272,13 @@
   function renderTicketEstimate(){
     const body=draftEstimateBody(),node=el('ticket-estimate');node.hidden=!body&&!autoDraftSizing();
     const show=message=>{if(node.textContent!==message)node.textContent=message;};
-    if(!body){node.hidden=false;show(!market?'Connect MT5 to calculate risk.':readAutoPlan().enabled?'Automatic condition plan: SL, TP and lots are calculated when conditions pass.':ticketDraftHidden&&(Number(el('sl').value)>0||Number(el('tp').value)>0)?'Order levels are hidden. Edit the Order ticket to preview its risk.':autoDraftSizing()?'2% equity sizing: add a valid stop loss to calculate lots.':'Add SL / TP to calculate risk and reward.');return;}
-    if(body.risk_auto&&ticketEstimateError){show(`2% equity: ${ticketEstimateError} No valid automatic lot size for this draft.`);return;}
+    if(!body){node.hidden=false;show(!market?'Connect MT5 to calculate risk.':readAutoPlan().enabled?'Automatic condition plan: SL, TP and lots are calculated when conditions pass.':ticketDraftHidden&&(Number(el('sl').value)>0||Number(el('tp').value)>0)?'Order levels are hidden. Edit the Order ticket to preview its risk.':autoDraftSizing()?equitySizingLabel()+' sizing: add a valid stop loss to calculate lots.':'Add SL / TP to calculate risk and reward.');return;}
+    if(body.risk_auto&&ticketEstimateError){show(`${equitySizingLabel()}: ${ticketEstimateError} No valid automatic lot size for this draft.`);return;}
     const stale=ticketEstimate&&ticketEstimate.key!==ticketEstimateKey;
     const parts=['tp','sl'].filter(field=>body[field]>0).map(field=>{
       const value=ticketEstimate?.[field];return `${field.toUpperCase()}: ${Number.isFinite(value)?estimateMoney(value,ticketEstimate.currency):'unavailable'}`;
     });
-    const sizing=body.risk_auto&&ticketEstimate?.auto_volume?`2% equity · ${ticketEstimate.auto_volume} lots · Budget ${ticketEstimate.risk_budget.toFixed(2)} ${ticketEstimate.currency} · Modeled risk ${ticketEstimate.modeled_risk.toFixed(2)} ${ticketEstimate.currency}. `:'';
+    const sizing=body.risk_auto&&ticketEstimate?.auto_volume?`${equitySizingLabel()} · ${ticketEstimate.auto_volume} lots · Budget ${ticketEstimate.risk_budget.toFixed(2)} ${ticketEstimate.currency} · Modeled risk ${ticketEstimate.modeled_risk.toFixed(2)} ${ticketEstimate.currency}. `:'';
     node.title=stale?'Updating · showing the last completed estimate':'';
     show(ticketEstimate?`${sizing}Est. ${parts.join(' · ')}${draftRiskReward()!==null?' · RR 1:'+draftRiskReward().toFixed(2):''}${ticketEstimateError?' · '+ticketEstimateError+' (previous estimate)':''}. Excludes commission, swap and slippage.`:ticketEstimateError||'Estimating SL / TP amounts…');
   }
@@ -298,15 +301,15 @@
         let sizing={};
         if(sample.risk_auto){
           const direction=sample.side==='BUY'?1:-1;
-          if(direction*(sample.entry-sample.sl)<=0)throw Error('Stop loss must be on the correct side of entry for 2% sizing.');
+          if(direction*(sample.entry-sample.sl)<=0)throw Error('Stop loss must be on the correct side of entry for '+sample.risk_percent+'% sizing.');
           const adverse=sample.entry+direction*20*(market.point||market.tick_size);
           const basis=await call('terminal/estimate',{...sample,entry:adverse,tp:0});
           if(version!==ticketEstimateVersion)return;
           if(JSON.stringify([basis.server,basis.account])!==scope)throw Error('Account changed. Reconnect MT5.');
-          const loss=-basis.sl,budget=sample.equity*.02;
+          const loss=-basis.sl,budget=sample.equity*sample.risk_percent/100;
           if(!Number.isFinite(loss)||loss<=0||!Number.isFinite(budget)||budget<=0)throw Error('Broker risk estimate unavailable.');
           const volume=Number((Math.floor(Math.min(market.volume_max,budget/loss*sample.volume)/market.volume_step)*market.volume_step).toFixed(8));
-          if(volume<market.volume_min)throw Error(`Minimum ${market.volume_min} lots risks ${loss.toFixed(2)} ${basis.currency}; 2% budget is ${budget.toFixed(2)} ${basis.currency}.`);
+          if(volume<market.volume_min)throw Error(`Minimum ${market.volume_min} lots risks ${loss.toFixed(2)} ${basis.currency}; ${sample.risk_percent}% budget is ${budget.toFixed(2)} ${basis.currency}.`);
           sizing={auto_volume:volume,risk_budget:budget,modeled_risk:loss*volume/sample.volume};
         }
         const result=await call('terminal/estimate',{...sample,volume:sizing.auto_volume||sample.volume});if(version!==ticketEstimateVersion)return;
@@ -578,9 +581,9 @@
     const focus=focusedBrokerTicket();return !!focus&&focus.run.scope===scope&&String(item.ticket)===(kind==='position'?focus.position:focus.order);
   }
   function brokerChartButton(kind,item){
-    const chosen=selectedBrokerLevel?.scope===scope&&selectedBrokerLevel.kind===kind&&selectedBrokerLevel.ticket===String(item.ticket),button=text('button',chosen?'Hide on chart':'Show on chart');
-    button.type='button';button.dataset.showBroker=kind+':'+item.ticket;button.setAttribute('aria-pressed',String(chosen));button.disabled=item.symbol!==el('symbol').value;
-    button.onclick=()=>{selectedBrokerLevel=chosen?null:{scope,symbol:item.symbol,kind,ticket:String(item.ticket)};focusedBrokerSetupId='';el('show-broker-levels').checked=false;saved.showBrokerLevels=false;if(market)renderMarket();persist();refresh();};return button;
+    const chosen=item.symbol===el('symbol').value&&selectedBrokerLevel?.scope===scope&&selectedBrokerLevel.symbol===item.symbol&&selectedBrokerLevel.kind===kind&&selectedBrokerLevel.ticket===String(item.ticket),button=text('button',chosen?'Hide on chart':'Show on chart');
+    button.type='button';button.dataset.showBroker=kind+':'+item.ticket;button.setAttribute('aria-pressed',String(chosen));button.disabled=!symbols.includes(item.symbol)||submitting||closing;
+    button.onclick=()=>{if(submitting||closing||!symbols.includes(item.symbol))return;selectedBrokerLevel=chosen?null:{scope,symbol:item.symbol,kind,ticket:String(item.ticket)};focusedBrokerSetupId='';el('show-broker-levels').checked=false;saved.showBrokerLevels=false;if(item.symbol!==el('symbol').value){chooseSymbol(item.symbol);return;}if(market)renderMarket();persist();refresh();};return button;
   }
   el('show-broker-levels').checked=saved.showBrokerLevels===true;
   el('show-broker-levels').onchange=()=>{saved.showBrokerLevels=el('show-broker-levels').checked;selectedBrokerLevel=null;focusedBrokerSetupId='';persist();if(market)renderMarket();};
@@ -682,7 +685,7 @@
       el('volume').min=next.volume_min;el('volume').max=next.volume_max;el('volume').step=next.volume_step;el('volume-info').textContent=`${next.volume_min}–${next.volume_max} lots · step ${next.volume_step} · spread ${format(next.ask-next.bid)}`;
       el('position-count').textContent=next.positions.length;
       if(closeToken&&closePosition&&!closing){const current=next.positions.find(p=>p.ticket===closePosition.ticket);if(!current||current.volume!==closePosition.volume||current.type!==closePosition.type||current.symbol!==closePosition.symbol){cancelClose(false);el('close-status').textContent='Position changed or is no longer open. Review it again before closing.';}}
-      const rows=next.positions.map(p=>{const row=document.createElement('tr');for(const value of [p.ticket,p.symbol,p.type===0?'BUY':'SELL',p.volume,p.price_open,p.price_current,p.sl||'—',p.tp||'—',p.profit])row.append(text('td',value));row.lastChild.className=p.profit>=0?'gain':'loss';const action=document.createElement('td'),edit=text('button','Edit SL / TP');edit.type='button';edit.dataset.editPosition=p.ticket;edit.disabled=p.symbol!==symbol||submitting||closing;edit.onclick=()=>beginPositionEdit(p);action.append(brokerChartButton('position',p),edit);const button=text('button','Close','terminal-close-action');button.type='button';button.dataset.position=p.ticket;button.title='Review closing this entire position';button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewClose(p);action.append(button);row.append(action);return row;});
+      const rows=next.positions.map(p=>{const row=document.createElement('tr');for(const value of [p.ticket,p.symbol,p.type===0?'BUY':'SELL',p.volume,p.price_open,p.price_current,p.sl||'—',p.tp||'—',Number(p.profit).toFixed(2)])row.append(text('td',value));row.lastChild.className=p.profit>=0?'gain':'loss';const action=document.createElement('td'),edit=text('button','Edit SL / TP');edit.type='button';edit.dataset.editPosition=p.ticket;edit.disabled=p.symbol!==symbol||submitting||closing;edit.onclick=()=>beginPositionEdit(p);action.append(brokerChartButton('position',p),edit);const button=text('button','Close','terminal-close-action');button.type='button';button.dataset.position=p.ticket;button.title='Review closing this entire position';button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewClose(p);action.append(button);row.append(action);return row;});
       el('positions').replaceChildren(...(rows.length?rows:[(()=>{const row=document.createElement('tr'),cell=text('td','No open positions.');cell.colSpan=10;row.append(cell);return row;})()]));
       if(editingPosition&&!next.positions.some(p=>p.ticket===editingPosition.ticket)){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';el('order-summary').textContent='Position is no longer open. No amendment sent.';}
       const orders=next.orders||[];el('pending-count').textContent=orders.length;
@@ -979,7 +982,7 @@
     selectedConditionRow=null;conditionPick=null;
     el('condition-show-levels').checked=value.showLevels!==false;el('condition-show-zones').checked=value.showZones!==false;
     el('condition-list').replaceChildren();el('condition-action').value='ALERT';
-    el('condition-sizing').value=value.sizing==='AUTO'?'AUTO':'MANUAL';setAutoPlan(value.autoPlan);setInvalidation(value.invalidation);setEntryQuality(value.entryQuality);setMonitorSettings(value.monitoring);draftTemplateSource=value.templateSource||null;el('executor').value=value.executor==='EA'?'EA':'PYTHON';renderEAControls();if(['BUY','SELL'].includes(value.draftSide))el('side').value=value.draftSide;
+    el('condition-sizing').value=restoreSizing(value.sizing);setAutoPlan(value.autoPlan);setInvalidation(value.invalidation);setEntryQuality(value.entryQuality);setMonitorSettings(value.monitoring);draftTemplateSource=value.templateSource||null;el('executor').value=value.executor==='EA'?'EA':'PYTHON';renderEAControls();if(['BUY','SELL'].includes(value.draftSide))el('side').value=value.draftSide;
     for(const name of ['timeout','gap'])el('condition-'+name).value=Number.isFinite(Number(value[name]))&&Number(value[name])>=0?value[name]:(name==='gap'?300:0);
     if(Array.isArray(value.rows))for(const row of value.rows)if(row&&typeof row==='object')conditionRow(row);
     resetConditionUndo();renderConditionValidation();if(conditionEvents.length)logConditionEvent('Restored','Saved draft restored. Monitoring was not resumed.');
@@ -1466,7 +1469,7 @@
   function comparisonSettings(settings){
     if(!settings)return null;const ticket=settings.ticket||{};
     const timing=(value,unit)=>value===''||!Number.isFinite(Number(value))||Number(value)<0?'Invalid':Number(value)===0?'Off':`${Number(value)} ${unit}`;
-    const result={action:{ALERT:'Alerts only',REVIEW:'Prepare for review',AUTO:'Automatic entry'}[settings.action]||'Not set',sizing:settings.sizing==='AUTO'?'2% equity':'Manual lots',side:ticket.side||'Not set',kind:ticket['order-kind']==='PENDING'?'Pending':'Market',entry:ticket['order-kind']==='PENDING'?comparisonPrice(ticket['order-price']):'Market quote',volume:settings.sizing==='AUTO'?'Auto (2% equity)':comparisonPrice(ticket.volume),sl:comparisonPrice(ticket.sl),tp:comparisonPrice(ticket.tp),timeout:timing(settings.timeout,'min'),gap:timing(settings.gap,'s'),invalidation:invalidationDescription(settings.invalidation),quality:qualityDescription(settings.entryQuality),monitoring:settings.monitoring?`${settings.monitoring.name||'Automatic name'} · ${settings.monitoring.group||'No linked group'} · ${settings.monitoring.group_policy==='FIRST_ENTRY'?'First entry stops others':'All may enter'}`:'Independent setup',plan:settings.autoPlan?.enabled?`${settings.autoPlan.entry} · ${settings.autoPlan.timeframe} swing ${settings.autoPlan.sensitivity} · buffer ${settings.autoPlan.buffer} ticks · ${settings.autoPlan.rr}R · ${settings.autoPlan.risk}% risk · expiry ${settings.autoPlan.expiry} min${settings.autoPlan.stop_basis==='SIGNAL'?' · signal-candle stop':''}${settings.autoPlan.hold_breakout&&settings.autoPlan.entry==='MARKET'?' · breakout holding required':''}`:'Off'};
+    const result={action:{ALERT:'Alerts only',REVIEW:'Prepare for review',AUTO:'Automatic entry'}[settings.action]||'Not set',sizing:equitySizingPercent(settings.sizing)>0?equitySizingLabel(settings.sizing):'Manual lots',side:ticket.side||'Not set',kind:ticket['order-kind']==='PENDING'?'Pending':'Market',entry:ticket['order-kind']==='PENDING'?comparisonPrice(ticket['order-price']):'Market quote',volume:equitySizingPercent(settings.sizing)>0?'Auto ('+equitySizingLabel(settings.sizing)+')':comparisonPrice(ticket.volume),sl:comparisonPrice(ticket.sl),tp:comparisonPrice(ticket.tp),timeout:timing(settings.timeout,'min'),gap:timing(settings.gap,'s'),invalidation:invalidationDescription(settings.invalidation),quality:qualityDescription(settings.entryQuality),monitoring:settings.monitoring?`${settings.monitoring.name||'Automatic name'} · ${settings.monitoring.group||'No linked group'} · ${settings.monitoring.group_policy==='FIRST_ENTRY'?'First entry stops others':'All may enter'}`:'Independent setup',plan:settings.autoPlan?.enabled?`${settings.autoPlan.entry} · ${settings.autoPlan.timeframe} swing ${settings.autoPlan.sensitivity} · buffer ${settings.autoPlan.buffer} ticks · ${settings.autoPlan.rr}R · ${settings.autoPlan.risk}% risk · expiry ${settings.autoPlan.expiry} min${settings.autoPlan.stop_basis==='SIGNAL'?' · signal-candle stop':''}${settings.autoPlan.hold_breakout&&settings.autoPlan.entry==='MARKET'?' · breakout holding required':''}`:'Off'};
     if(settings.autoPlan?.enabled){const plan=settings.autoPlan;Object.assign(result,{sizing:`Automatic ${plan.risk}% equity`,kind:plan.entry==='RETEST'?'Retest limit':plan.entry==='CONFIRM'?'Retest + confirmation market':'Market',entry:plan.entry==='RETEST'?'Matching BOS/MS break':plan.entry==='CONFIRM'?'Market after retest rejection close':'Market quote at completion',volume:'Calculate at completion',sl:`${plan.timeframe} confirmed swing + ${plan.buffer} ticks`,tp:`${plan.rr}R price distance`});}
     return result;
   }
@@ -1557,7 +1560,7 @@
       serverDetachedId=serverMonitor?.id||'';if(!await stopBeforeDraft('Stopped: template load requested. Already submitted orders remain in MT5.')){templateMessage('Stop not confirmed. Draft unchanged. Check server status.');return false;}
       conditionHistoryTransaction('Load template',()=>{
         clearSetupDraft();
-        el('condition-sizing').value=settings.sizing==='AUTO'?'AUTO':'MANUAL';setAutoPlan(settings.autoPlan);setEntryQuality(settings.entryQuality?{...settings.entryQuality,target:price(settings.entryQuality.target),max_distance:settings.entryQuality.max_distance*ratio}:undefined);setMonitorSettings(settings.monitoring);setInvalidation(settings.invalidation?{...settings.invalidation,level:settings.invalidation.source==='LEVEL'?price(settings.invalidation.level):settings.invalidation.level}:undefined);
+        el('condition-sizing').value=restoreSizing(settings.sizing);setAutoPlan(settings.autoPlan);setEntryQuality(settings.entryQuality?{...settings.entryQuality,target:price(settings.entryQuality.target),max_distance:settings.entryQuality.max_distance*ratio}:undefined);setMonitorSettings(settings.monitoring);setInvalidation(settings.invalidation?{...settings.invalidation,level:settings.invalidation.source==='LEVEL'?price(settings.invalidation.level):settings.invalidation.level}:undefined);
         for(const name of ['timeout','gap'])el('condition-'+name).value=settings[name];
         el('side').value=ticket.side==='SELL'?'SELL':'BUY';el('order-kind').value=ticket['order-kind']==='PENDING'?'PENDING':'MARKET';
         el('volume').value=Number(ticket.volume)>0?Number(ticket.volume):market.volume_min;
@@ -1675,9 +1678,9 @@
       const protection=Number.isFinite(sl)&&Number.isFinite(tp)&&sl>0&&tp>0&&reference>0&&(buy?sl<reference-distance&&tp>reference+distance:sl>reference+distance&&tp<reference-distance);
       add('SL / TP',protection?'ready':'blocked',protection?'Protection is on the correct side of entry at current broker distance.':'Set positive SL and TP on the correct sides of entry in Order, respecting broker stop distance.');
       if(pending)add('Pending entry',Number.isFinite(entry)&&entry>0?'ready':'blocked',Number.isFinite(entry)&&entry>0?`${buy?'BUY':'SELL'} ${inferredKind()||'pending'} at ${comparisonPrice(entry)}; broker validates distance at execution.`:'Enter a positive pending entry price in Order.');
-      if(el('condition-sizing').value==='AUTO'){
+      if(equitySizingPercent()>0){
         const valid=Number.isFinite(market?.equity)&&market.equity>0;
-        add('Sizing',valid?'pending':'blocked',valid?'2% equity: lots are calculated when conditions pass; minimum lots and risk budget are checked then.':'2% sizing needs positive account equity.');
+        add('Sizing',valid?'pending':'blocked',valid?equitySizingLabel()+': lots are calculated when conditions pass; minimum lots and risk budget are checked then.':equitySizingLabel()+' sizing needs positive account equity.');
       }else{
         const volume=Number(el('volume').value),step=market?.volume_step,units=volume/step;
         const valid=market&&Number.isFinite(volume)&&volume>=market.volume_min&&volume<=market.volume_max&&step>0&&Math.abs(units-Math.round(units))<1e-6;
@@ -1911,7 +1914,7 @@
       const row=run.rows[run.applied.index];
       if(row)card.append(text('strong',`Step ${run.applied.index+1} of ${run.rows.length} · ${row.mode==='CANDLE'?row.timeframe+' · ':''}${C.rules[row.rule]||row.rule}`,'terminal-monitor-rule'));
       const facts=text('div','','terminal-monitor-facts');facts.append(text('span',run.executor==='EA'?'MT5 EA execution owner':'Python execution owner'));
-      facts.append(text('span',run.action==='AUTO'?'Automatic entry':run.action==='REVIEW'?'Review before entry':'Alert only'),text('span',run.settings.autoPlan?.enabled?'Risk '+run.settings.autoPlan.risk+'%':run.settings.sizing==='AUTO'?'Risk 2%':'Lots '+run.settings.ticket.volume));card.append(facts);
+      facts.append(text('span',run.action==='AUTO'?'Automatic entry':run.action==='REVIEW'?'Review before entry':'Alert only'),text('span',run.settings.autoPlan?.enabled?'Risk '+run.settings.autoPlan.risk+'%':equitySizingPercent(run.settings.sizing)>0?'Risk '+equitySizingPercent(run.settings.sizing)+'%':'Lots '+run.settings.ticket.volume));card.append(facts);
       if(run.invalidation?.enabled)card.append(text('span',(run.phase==='saved'?'Previous cancellation: Bid ':'Cancel if Bid ')+(run.invalidation.direction==='BELOW'?'≤ ':'≥ ')+run.invalidation.level,'terminal-monitor-cancel'));
       if(run.group)card.append(text('span',`${run.group} · ${run.group_policy==='FIRST_ENTRY'?'First entry stops others':'All may enter'}`,'terminal-monitor-meta'));
       card.append(text('p',run.phase==='running'?run.retest_confirmation?.message||C.waitingDescription(run.rows[run.applied.index],run.structureState,{digits:run.symbol===el('symbol').value?market?.digits:undefined}):run.message,'terminal-monitor-waiting-text'));const actions=document.createElement('div'),open=text('button',run.phase==='review'?'Open review':'Open setup'),stop=text('button',run.phase==='saved'?'Dismiss saved':'Stop');open.type=stop.type='button';
@@ -2207,11 +2210,11 @@
     if(accountExposure.error){el('exposure-summary').textContent='Combined risk unavailable · expand for details';node.textContent='Exposure unavailable: '+accountExposure.error;return;}
     const e=accountExposure,plan=readAutoPlan(),action=el('condition-action').value;
     if(e.account!==market?.account||e.server!==market?.server){el('exposure-summary').textContent='Combined risk · refresh for current account';node.textContent='Refresh exposure for the current account.';return;}
-    const planned=action==='ALERT'?0:plan.enabled?e.equity*plan.risk/100:el('condition-sizing').value==='AUTO'?e.equity*.02:ticketEstimate?.key===ticketEstimateKey&&Number.isFinite(ticketEstimate?.sl)?Math.max(0,-ticketEstimate.sl):null;
+    const planned=action==='ALERT'?0:plan.enabled?e.equity*plan.risk/100:equitySizingPercent()>0?e.equity*equitySizingPercent()/100:ticketEstimate?.key===ticketEstimateKey&&Number.isFinite(ticketEstimate?.sl)?Math.max(0,-ticketEstimate.sl):null;
     const total=Number.isFinite(planned)?e.risk+planned:null;
     const positionRisk=e.items.filter(item=>item.kind==='position').reduce((sum,item)=>sum+item.risk,0),pendingRisk=e.items.filter(item=>item.kind==='pending').reduce((sum,item)=>sum+item.risk,0);
     let waitingPercent=0,waitingUnknown=0;
-    for(const run of serverMonitors){if(run.id===selectedMonitorId||run.scope!==scope||!['running','paused','resuming','review','finishing'].includes(run.phase)||run.action==='ALERT'||run.result)continue;const settings=run.settings;if(settings.autoPlan?.enabled)waitingPercent+=settings.autoPlan.risk;else if(settings.sizing==='AUTO')waitingPercent+=2;else waitingUnknown++;}
+    for(const run of serverMonitors){if(run.id===selectedMonitorId||run.scope!==scope||!['running','paused','resuming','review','finishing'].includes(run.phase)||run.action==='ALERT'||run.result)continue;const settings=run.settings;if(settings.autoPlan?.enabled)waitingPercent+=settings.autoPlan.risk;else if(equitySizingPercent(settings.sizing)>0)waitingPercent+=equitySizingPercent(settings.sizing);else waitingUnknown++;}
     const waitingText=waitingPercent||waitingUnknown?` Other armed setups: ${waitingPercent.toFixed(2)}% planned equity risk${waitingUnknown?' + '+waitingUnknown+' unestimated fixed-lot setups':''}. ${total!==null?'If they also enter: '+(total+e.equity*waitingPercent/100).toFixed(2)+' '+e.currency+' known risk. ':''}Linked alternatives are counted conservatively. `:'';
     el('exposure-summary').textContent=`Combined risk: ${e.risk_percent?.toFixed(2)??'—'}% existing${total!==null&&e.equity>0?' → '+(total/e.equity*100).toFixed(2)+'% with draft':''}${waitingPercent?' · '+waitingPercent.toFixed(2)+'% other armed':''}${e.unknown.length||waitingUnknown?' · incomplete estimate':''} · details`;
 

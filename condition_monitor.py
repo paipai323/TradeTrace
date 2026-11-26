@@ -6,7 +6,7 @@ import math
 import secrets
 import threading
 import time
-from condition_engine import Sequence, Structure, STRUCTURE, FRAMES, finite
+from condition_engine import equity_risk_percent, Sequence, Structure, STRUCTURE, FRAMES, finite
 from terminal import ConditionInvalidated
 from condition_estimate import estimate_run
 from monitor_store import MonitorStore
@@ -73,7 +73,7 @@ class ConditionRun:
         if source is not None:
             if not isinstance(source,dict) or set(source)!={'id','name','kind','version'} or source.get('kind') not in ('starter','personal') or any(not isinstance(source.get(key),str) or not 1<=len(source[key])<=100 for key in ('id','name')) or type(source.get('version')) is not int or not 1<=source['version']<=1000000:raise ValueError('Invalid template identity.')
         action=settings.get('action');ticket=settings.get('ticket') or {};plan=settings.get('autoPlan') or {'enabled':False}
-        if action not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO'):raise ValueError('Choose a valid execution mode and sizing.')
+        if action not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO','AUTO_1','AUTO_05'):raise ValueError('Choose a valid execution mode and sizing.')
         if not isinstance(ticket,dict) or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Choose a valid order ticket.')
         try:timeout=float(settings.get('timeout'));gap=float(settings.get('gap'))
         except (TypeError,ValueError):raise ValueError('Invalid timing settings.')
@@ -371,7 +371,7 @@ class ConditionRun:
         if run['action']=='ALERT':self._finish('All conditions passed. Finished — click Start conditions to start again.');return
         settings=run['settings'];ticket=settings['ticket'];plan=settings.get('autoPlan') or {'enabled':False}
         body=dict(symbol=run['symbol'],side=ticket['side'],order_kind=ticket['order-kind'],price=ticket.get('order-price'),volume=ticket.get('volume'),sl=ticket.get('sl'),tp=ticket.get('tp'),
-                  condition_entry=True,condition_entry_quality=resolve_quality(settings.get('entryQuality'),run['rows'],run['observations']),condition_invalidation=copy.deepcopy(run['invalidation']),expected_account=run['account'],expected_server=run['server'],condition_risk_auto=settings['sizing']=='AUTO',
+                  condition_entry=True,condition_entry_quality=resolve_quality(settings.get('entryQuality'),run['rows'],run['observations']),condition_invalidation=copy.deepcopy(run['invalidation']),expected_account=run['account'],expected_server=run['server'],condition_risk_auto=equity_risk_percent(settings['sizing'])>0,condition_risk_percent=equity_risk_percent(settings['sizing']) or 2,
                   condition_monitor_id=run['id'],condition_setup=dict(monitor_id=run['id'],name=run.get('name',''),group=run.get('group',''),group_policy=run.get('group_policy','ALL'),started=run['started'],completed=int(self.clock()*1000),action=run['action'],rows=copy.deepcopy(run['rows']),settings=copy.deepcopy(settings),observations=copy.deepcopy(run['observations']),invalidation=copy.deepcopy(run['invalidation']),monitor='local server'))
         if plan.get('enabled'):
             candles=closed(self._market(plan['timeframe']));tracker=Structure(plan['sensitivity'])
@@ -382,14 +382,14 @@ class ConditionRun:
             trigger=next((e['structure'] for e in reversed(run['observations']) if e.get('structure',{}).get('direction')==direction),{})
             result=self.terminal.condition_plan(dict(body,auto_plan=plan,stop_swing=dict(price=swing['price'],time=swing['time'],confirmed_time=swing['confirmed']),retest_level=trigger.get('level'),signal_candle=trigger.get('candle')))
         else:
-            if settings['sizing']=='AUTO':
+            if equity_risk_percent(settings['sizing'])>0:
                 entry=(data['ask'] if body['side']=='BUY' else data['bid']) if body['order_kind']=='MARKET' else float(body['price'])
                 adverse=entry+(1 if body['side']=='BUY' else -1)*20*data.get('point',data['tick_size'])
                 estimate=self.terminal.plan(dict(symbol=run['symbol'],side=body['side'],entry=adverse,stop=float(body['sl']),target=float(body['tp']),volume=data['volume_min']))
                 if (estimate['account'],estimate['server'])!=(run['account'],run['server']) or not finite(estimate.get('risk')) or estimate['risk']<=0:raise ValueError('Risk estimate unavailable.')
-                raw=min(data['volume_max'],data['equity']*.02/estimate['risk']*data['volume_min'])
+                raw=min(data['volume_max'],data['equity']*equity_risk_percent(settings['sizing'])/100/estimate['risk']*data['volume_min'])
                 body['volume']=round(math.floor(raw/data['volume_step'])*data['volume_step'],8)
-                if body['volume']<data['volume_min']:raise ValueError('Minimum lot exceeds the 2% risk budget.')
+                if body['volume']<data['volume_min']:raise ValueError(f"Minimum lot exceeds the {equity_risk_percent(settings['sizing']):g}% risk budget.")
             result=self.terminal.preview(body)
         run['_prepared_preview']=result['preview']
         if body['condition_entry_quality'].get('enabled'):
@@ -538,7 +538,7 @@ class ConditionMonitor:
                 rid=record['id'];settings=copy.deepcopy(record['settings']);ticket=settings['ticket']
                 if settings.get('executor')=='EA' and not record.get('history'):continue
                 if not isinstance(rid,str) or len(rid)!=32 or any(char not in '0123456789abcdef' for char in rid) or rid in self.runners:raise ValueError('Invalid saved identifier.')
-                if settings.get('action') not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO') or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Invalid saved execution settings.')
+                if settings.get('action') not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO','AUTO_1','AUTO_05') or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Invalid saved execution settings.')
                 if not all(isinstance(record.get(key),str) and record[key] for key in ('account','server','symbol')):raise ValueError('Missing saved account or symbol.')
                 if not isinstance(record.get('demo'),bool) or not isinstance(record.get('name',''),str) or len(record.get('name',''))>80 or not isinstance(record.get('group',''),str) or len(record.get('group',''))>60 or record.get('group_policy','ALL') not in ('ALL','FIRST_ENTRY'):raise ValueError('Invalid saved metadata.')
                 timeout=float(settings['timeout']);gap=float(settings['gap'])

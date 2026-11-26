@@ -148,3 +148,7 @@ class Sequence:
         if not matches(r,p,b,self.memory):return False
         if self.index==0:self.started=time
         self.events.append(dict(type='passed',index=self.index));self.index+=1;self.memory={};self.candle=None;self.done=self.index==len(self.rows);return self.done
+
+
+def equity_risk_percent(sizing):
+    return {"AUTO":2,"AUTO_1":1,"AUTO_05":.5}.get(sizing,0)

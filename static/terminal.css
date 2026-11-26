@@ -329,3 +329,14 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .nw-browser-volume{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}.nw-browser-volume input[type=range]{width:150px;max-width:45vw}.nw-browser-volume output{min-width:34px}
 
 .nw-telegram{margin:16px 0;padding:14px;border:1px solid var(--border,#30495e);border-radius:8px}.nw-telegram summary{cursor:pointer;font-weight:600}.nw-telegram label{display:block;margin:12px 0}.nw-telegram input{display:block;width:100%;box-sizing:border-box;margin-top:6px}.nw-telegram ol{padding-left:22px;line-height:1.65}.nw-telegram a{color:var(--accent,#72dbc4)}#no-wick-alerts-telegram-chats{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+
+.nw-monitor-status{margin:14px 0;padding:16px 18px;border:2px solid #66798d;border-radius:10px;background:#172638}
+#no-wick-alerts-status-title{display:block;font-size:22px;line-height:1.3;color:#e4edf7}
+#no-wick-alerts-status-title::before{content:"";display:inline-block;width:11px;height:11px;margin-right:10px;border-radius:50%;background:currentColor;vertical-align:2px}
+#no-wick-alerts-status-summary{font-size:14px;margin:8px 0 0;font-weight:600;color:#e4edf7}
+#no-wick-alerts-status #no-wick-alerts-active{margin:8px 0 0;color:#b7ccdf}
+.nw-monitor-status[data-state="monitoring"]{border-color:#55d6a7;background:#14392f}
+.nw-monitor-status[data-state="monitoring"] #no-wick-alerts-status-title{color:#80f2c5}
+.nw-monitor-status[data-state="waiting"],.nw-monitor-status[data-state="unknown"]{border-color:#e7b764;background:#3a2e1c}
+.nw-monitor-status[data-state="waiting"] #no-wick-alerts-status-title,.nw-monitor-status[data-state="unknown"] #no-wick-alerts-status-title{color:#ffd58b}
+@media(max-width:550px){.nw-monitor-status{padding:12px}#no-wick-alerts-status-title{font-size:20px}}

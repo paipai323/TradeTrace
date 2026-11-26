@@ -1,7 +1,7 @@
 """Read-only projection of frozen monitor settings; never creates a review token."""
 import copy
 import math
-from condition_engine import Structure,finite
+from condition_engine import equity_risk_percent, Structure,finite
 from entry_quality import resolve_quality,EntryQualitySkipped
 
 
@@ -22,7 +22,7 @@ def estimate_run(runner):
     observations=[event for event in run['observations'][last_reset+1:] if event.get('type')!='passed' or event.get('index',-1)<run['sequence'].index]
     settings=copy.deepcopy(run['settings']);ticket=settings['ticket'];plan=settings.get('autoPlan') or {}
     body=dict(symbol=run['symbol'],side=ticket['side'],order_kind=ticket['order-kind'],price=ticket.get('order-price'),volume=ticket.get('volume'),sl=ticket.get('sl'),tp=ticket.get('tp'),
-              condition_entry=True,condition_invalidation=copy.deepcopy(run['invalidation']),expected_account=run['account'],expected_server=run['server'],condition_risk_auto=settings['sizing']=='AUTO')
+              condition_entry=True,condition_invalidation=copy.deepcopy(run['invalidation']),expected_account=run['account'],expected_server=run['server'],condition_risk_auto=equity_risk_percent(settings['sizing'])>0,condition_risk_percent=equity_risk_percent(settings['sizing']) or 2)
     try:
         if plan.get('enabled'):
             if plan.get('entry')=='CONFIRM':raise EstimateUnavailable('Retest confirmation market entry needs a future rejection close; its execution price is not known yet.')
@@ -38,13 +38,13 @@ def estimate_run(runner):
             result['calculation']=calculation
         else:
             entry=(data['ask'] if body['side']=='BUY' else data['bid']) if body['order_kind']=='MARKET' else float(body['price'])
-            if settings['sizing']=='AUTO':
+            if equity_risk_percent(settings['sizing'])>0:
                 adverse=entry+(1 if body['side']=='BUY' else -1)*20*data.get('point',data['tick_size'])
                 basis=terminal.plan(dict(symbol=run['symbol'],side=body['side'],entry=adverse,stop=float(body['sl']),target=float(body['tp']),volume=data['volume_min']))
                 if (basis['account'],basis['server'])!=(run['account'],run['server']) or not finite(basis.get('risk')) or basis['risk']<=0:raise ValueError('Broker risk estimate unavailable.')
-                raw=min(data['volume_max'],data['equity']*.02/basis['risk']*data['volume_min'])
+                raw=min(data['volume_max'],data['equity']*equity_risk_percent(settings['sizing'])/100/basis['risk']*data['volume_min'])
                 body['volume']=round(math.floor(raw/data['volume_step'])*data['volume_step'],8)
-                if body['volume']<data['volume_min']:raise ValueError('Minimum lot exceeds the 2% risk budget.')
+                if body['volume']<data['volume_min']:raise ValueError(f"Minimum lot exceeds the {equity_risk_percent(settings['sizing']):g}% risk budget.")
             body['price']=entry
         entry=float(body['price']) if body['order_kind']!='MARKET' or plan.get('enabled') else (data['ask'] if body['side']=='BUY' else data['bid'])
         stop,target,volume=[float(body[name]) for name in ('sl','tp','volume')]
@@ -56,7 +56,7 @@ def estimate_run(runner):
             reward=min(reward,direction*(quality['target']-modeled));result['quality_target']=quality['target']
         result.update(entry=entry,modeled_entry=modeled,sl=stop,tp=target,volume=volume,side=body['side'],order_kind=body['order_kind'],rr=reward/risk if risk>0 and reward>0 else None)
         if result['order_kind']=='PENDING':result['order_kind']='LIMIT' if (entry<data['ask'] if body['side']=='BUY' else entry>data['bid']) else 'STOP'
-        money_entry=modeled+direction*20*data.get('point',data['tick_size']) if body['order_kind']!='MARKET' and settings['sizing']=='AUTO' and not plan.get('enabled') else modeled
+        money_entry=modeled+direction*20*data.get('point',data['tick_size']) if body['order_kind']!='MARKET' and equity_risk_percent(settings['sizing'])>0 and not plan.get('enabled') else modeled
         result['risk_modeled_entry']=money_entry
         money=terminal.plan(dict(symbol=run['symbol'],side=body['side'],entry=money_entry,stop=stop,target=target,volume=volume))
         if (money['account'],money['server'])!=(run['account'],run['server']):raise EstimateUnavailable('Account changed during estimation.')

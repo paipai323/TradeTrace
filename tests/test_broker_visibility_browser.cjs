@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),{spawn}=require('node:child_process'),playwright=require('playwright');
-const root=path.resolve(__dirname,'..'),port=18912,url=`http://127.0.0.1:${port}`;
+const root=process.env.TRADETRACE_TEST_ROOT||path.resolve(__dirname,'..'),port=18912,url=`http://127.0.0.1:${port}`;
 const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_server.py','--port',String(port)],{cwd:root,env:{...process.env,TRADETRACE_TEST_EXTERNAL:'1'},windowsHide:true,stdio:['ignore','pipe','pipe']});let browser;
 (async()=>{
  await new Promise((resolve,reject)=>{server.stdout.on('data',s=>{if(s.toString().includes('http://'))resolve();});server.stderr.on('data',s=>process.stderr.write(s));server.on('error',reject);setTimeout(()=>reject(Error('Fixture startup timeout')),15000).unref();});
@@ -9,9 +9,9 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_se
  await context.addInitScript(()=>localStorage.setItem('tradetrace.last-view','terminal'));await page.goto(url);await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
  const token=await page.locator('meta[name=replay-token]').getAttribute('content');
 
- const positions=[{ticket:'111',symbol:'EURUSD',type:0,volume:.01,price_open:1.1026,price_current:1.103,sl:1.1020,tp:1.1036,profit:4},{ticket:'222',symbol:'EURUSD',type:1,volume:.01,price_open:1.1032,price_current:1.103,sl:1.1038,tp:1.1022,profit:2}],orders=[{ticket:'333',symbol:'EURUSD',type:2,volume:.01,price:1.1023,sl:1.1014,tp:1.104}];
+ const positions=[{ticket:'111',symbol:'EURUSD',type:0,volume:.01,price_open:1.1026,price_current:1.103,sl:1.1020,tp:1.1036,profit:7.810000000000005},{ticket:'222',symbol:'EURUSD',type:1,volume:.01,price_open:1.1032,price_current:1.103,sl:1.1038,tp:1.1022,profit:-22.49}],orders=[{ticket:'333',symbol:'EURUSD',type:2,volume:.01,price:1.1023,sl:1.1014,tp:1.104}];
  const feed=async(body={})=>{const response=await context.request.post(url+'/api/test/feed',{headers:{'X-Replay-Token':token},data:body});return response.json();};await feed({positions,orders});
- await page.locator('[data-show-broker="position:111"]').waitFor();assert.equal(await page.locator('.terminal-broker-label').count(),0,'no unsolicited broker labels');assert.equal(await page.locator('#terminal-show-broker-levels').isChecked(),false);
+ await page.locator('[data-show-broker="position:111"]').waitFor();assert.equal(await page.locator('#terminal-positions tr').first().locator('td').nth(8).textContent(),'7.81');assert.equal(await page.locator('#terminal-positions tr').nth(1).locator('td').nth(8).textContent(),'-22.49');assert.equal(await page.locator('.terminal-broker-label').count(),0,'no unsolicited broker labels');assert.equal(await page.locator('#terminal-show-broker-levels').isChecked(),false);
  await page.locator('[data-show-broker="position:111"]').click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===1);assert.ok((await page.locator('.terminal-broker-label').textContent()).includes('#111'));assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false,'show is read-only');
  await page.locator('[data-show-broker="position:111"]').filter({hasText:'Hide on chart'}).click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===0);
  await page.locator('#terminal-tab-pending').click();await page.locator('[data-show-broker="order:333"]').click();await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===1);assert.ok((await page.locator('.terminal-broker-label').textContent()).includes('#333'));
@@ -23,6 +23,15 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON,['tests/monitor_browser_se
  for(const price of [1.1020,1.1023]){const y=await page.evaluate(value=>window.__visibilitySnap[5](value),price);await page.locator('#terminal-chart').click({position:{x:400,y}});assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false,'hidden broker levels do not intercept chart clicks');}
  await page.locator('#terminal-tab-open').click();await page.locator('[data-edit-position="111"]').click();await page.waitForFunction(()=>!document.getElementById('terminal-ticket-editing').hidden);assert.equal(await page.locator('.terminal-broker-label').count(),1,'explicit edit displays that position');
  await page.locator('#terminal-broker-focus-clear').click();assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false);await page.waitForFunction(()=>document.querySelectorAll('.terminal-broker-label').length===0);
+ // GBPUSD is available at the broker but has never been opened or pinned.
+ assert.equal(await page.locator('#terminal-watchlist').textContent().then(value=>value.includes('GBPUSD')),false);
+ await feed({positions:[positions[0],{...positions[1],symbol:'GBPUSD'}],orders:[{...orders[0],symbol:'GBPUSD'}]});
+ await page.waitForFunction(()=>document.querySelector('[data-show-broker="position:222"]')?.closest("tr").textContent.includes("GBPUSD"));assert.equal(await page.locator('[data-show-broker="position:222"]').isEnabled(),true);
+ await page.locator('[data-show-broker="position:222"]').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('GBPUSD')&&document.querySelector('.terminal-broker-label')?.textContent.includes('#222'));
+ assert.equal(await page.locator('#terminal-symbol').inputValue(),'GBPUSD');assert.equal(await page.locator('#terminal-ticket-editing').isVisible(),false,'jump remains read-only');assert.equal(await page.locator('[data-edit-position="222"]').isEnabled(),true);
+ await page.locator('[data-show-broker="position:111"]').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD')&&document.querySelector('.terminal-broker-label')?.textContent.includes('#111'));
+ await page.locator('#terminal-tab-pending').click();await page.locator('[data-show-broker="order:333"]').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('GBPUSD')&&document.querySelector('.terminal-broker-label')?.textContent.includes('#333'));
+ assert.equal(await page.locator('.terminal-broker-label').count(),1,'only selected broker order is shown after jump');
  const result=await feed();assert.equal(result.sent,0);assert.equal(result.previews,0);assert.deepEqual(errors,[]);
  console.log('Broker visibility browser passed: default hidden, selected position/pending only, show-all opt-in persistence, explicit edit and hide; no order submissions.');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await browser?.close();server.kill();});
