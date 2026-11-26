@@ -629,3 +629,10 @@ In the manual Order ticket choose **Pending → Expiry → After candle closes**
 This is a scheduled time deadline, including hours when the market is closed; it does not wait for N actual candles to be printed. The current broker candle must be fresh for calculation. The broker must support specified pending-order expiry for that symbol. Unsupported expiry is blocked with no GTC or local cancellation fallback. After broker acceptance, TradeTrace, MT5 and the laptop may close. If filled first, expiry does not close the position. Broker rules determine final processing.
 
 The Pending orders table displays the broker-reported expiry in Bangkok time. **Good till cancelled** remains the default. Editing an existing pending order preserves its original broker expiry. This setting applies only to new manual pending orders; automatic condition plans retain their own expiry settings.
+
+
+### Close all positions or a symbol group
+
+Use **Open → Close all positions**, or **Close this symbol** beside a symbol group. The review shows the account, exact tickets, lots and current combined profit. Confirmation closes only those reviewed tickets, at most once each; it never adds newly opened positions to the batch. Reviews expire after 60 seconds. Up to 50 positions per review; use symbol groups for smaller selections.
+
+The account/terminal and each position are rechecked before sending. If anything changed before execution, a fresh review is required. Mid-batch changes, partial fills and broker rejections are shown per ticket. Unknown outcomes stop the remaining sends; check MT5 and do not automatically retry. A successful close is only labelled Closed when the position is verified absent. Pending orders and monitoring setups remain active.

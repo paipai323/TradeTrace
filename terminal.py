@@ -29,6 +29,7 @@ class Terminal:
     def __init__(self, bridge):
         self.bridge = bridge
         self.previews = {}
+        self.bulk_close_previews = {}
         self.condition_attempts = {}
 
     def connection(self, trading=False):
@@ -461,6 +462,14 @@ class Terminal:
         # without this field could open a second position instead.
         return self.request(dict(symbol=position.symbol,
             side='SELL' if position.type==mt.POSITION_TYPE_BUY else 'BUY',volume=position.volume),position=position.ticket)
+
+    def bulk_close_preview(self,body):
+        from bulk_close import preview
+        return preview(self,body)
+
+    def bulk_close_submit(self,body):
+        from bulk_close import submit
+        return submit(self,body)
 
     def close_preview(self, body):
         return self.preview(dict(operation='close',position=str(body.get('position',''))))

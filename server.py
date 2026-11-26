@@ -40,7 +40,7 @@ VERSION = '1.18.0'
 APP_ID = 'local-mt5-replay'
 APP_ROOT = Path(__file__).resolve().parent
 BUILD = hashlib.sha256(b''.join((APP_ROOT / f).read_bytes() for f in
-    ['telegram_notifications.py','no_wick_alerts.py','desktop_notifications.py','static/no-wick-alerts.js','external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
+    ['bulk_close.py','telegram_notifications.py','no_wick_alerts.py','desktop_notifications.py','static/no-wick-alerts.js','external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
 
 
 def health():
@@ -223,6 +223,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = terminal.closed(body)
             elif self.path == '/api/terminal/preview':
                 result = terminal.preview(body)
+            elif self.path == '/api/terminal/bulk-close-preview':
+                result = terminal.bulk_close_preview(body)
+            elif self.path == '/api/terminal/bulk-close-submit':
+                result = terminal.bulk_close_submit(body)
             elif self.path == '/api/terminal/close-preview':
                 result = terminal.close_preview(body)
             elif self.path == '/api/terminal/cancel-preview':

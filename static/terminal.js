@@ -19,6 +19,7 @@
   const ticketHandleNodes=new Map(),brokerHandleNodes=new Map();
   let ticketDraftHidden=saved.ticketDraftHidden===true;
   let closeToken=null,closePosition=null,cancelOrder=null,closeOperation='close',closeRevision=0,closeLoading=false,closing=false,closeExpiryTimer;
+  let bulkCloseToken=null,bulkCloseRevision=0,bulkCloseTimer,bulkCloseReviewing=false;const bulkCloseCells=new Map();
   let selectedDrawing=-1,drawingDrag=null,selectedPriceLines=[];
   let ticketEstimate=null,ticketEstimateKey='',ticketEstimateContext='',ticketEstimateVersion=0,ticketEstimateTimer,ticketEstimateAt=0,ticketEstimatePending=false,ticketEstimateError='';
   let tradeTab='open',closedLoading=false,closedAt=0,closedScope='';
@@ -114,13 +115,41 @@
     el('condition-stop').disabled=!serverMonitorActive()&&!conditionBusy;
     const fresh=market&&Date.now()/1000-market.quote_time<=30&&market.quote_time<=Date.now()/1000+5;
     el('preview').disabled=!market||!fresh||!!manualExpiryError()||submitting||reviewing||closing||(autoDraftSizing()&&(!ticketEstimate?.auto_volume||ticketEstimate.key!==ticketEstimateKey||!!ticketEstimateError));
-    el('alert-add').disabled=!market;
+    el('alert-add').disabled=!market;updateCloseButtons();
   }
   function cancelClose(hide=true){
     closeRevision++;clearTimeout(closeExpiryTimer);closeToken=null;closePosition=null;cancelOrder=null;closeLoading=false;el('close-confirm').hidden=true;
     if(hide)el('close-review').hidden=true;
   }
-  function updateCloseButtons(){document.querySelectorAll('.terminal-close-action,.terminal-cancel-action').forEach(button=>button.disabled=!market||closing||closeLoading||submitting);}
+  function updateCloseButtons(){document.querySelectorAll('.terminal-close-action,.terminal-cancel-action,.terminal-symbol-close-action').forEach(button=>button.disabled=!market||closing||closeLoading||submitting);el('close-all').disabled=!market?.positions?.length||closing||closeLoading||submitting;}
+  function dismissBulkClose(){
+    if(closing)return;bulkCloseRevision++;bulkCloseToken=null;clearTimeout(bulkCloseTimer);if(bulkCloseReviewing){bulkCloseReviewing=false;closeLoading=false;}el('bulk-close-dialog').close();updateCloseButtons();
+  }
+  for(const name of ['dismiss','cancel'])el('bulk-close-'+name).onclick=dismissBulkClose;
+  el('bulk-close-dialog').addEventListener('cancel',event=>{event.preventDefault();dismissBulkClose();});
+  async function reviewBulkClose(symbol=null){
+    if(!market||closing||closeLoading||submitting)return;cancelClose();bulkCloseRevision++;const version=bulkCloseRevision,reviewScope=scope;bulkCloseToken=null;clearTimeout(bulkCloseTimer);bulkCloseReviewing=true;closeLoading=true;bulkCloseCells.clear();
+    el('bulk-close-heading').textContent=symbol?'Close positions · '+symbol:'Close all positions';el('bulk-close-summary').textContent='Checking the current account and exact position tickets…';el('bulk-close-rows').replaceChildren();el('bulk-close-status').textContent='No close requests have been sent.';el('bulk-close-confirm').hidden=true;el('bulk-close-cancel').textContent='Cancel';if(!el('bulk-close-dialog').open)el('bulk-close-dialog').showModal();updateCloseButtons();
+    try{
+      const result=await call('terminal/bulk-close-preview',{scope:symbol?'SYMBOL':'ALL',...(symbol?{symbol}:{}),expected_account:market.account,expected_server:market.server});
+      if(version!==bulkCloseRevision)return;if(scope!==reviewScope)throw Error('Account changed. Close this review and review again.');bulkCloseToken=result.preview;
+      el('bulk-close-summary').textContent=`${result.demo?'DEMO':'LIVE'} ${result.account} / ${result.server} · ${result.positions.length} ${result.positions.length===1?'position':'positions'} · ${displayLots(result.lots)} lots across symbols · Current combined profit ${Number(result.profit).toFixed(2)} ${result.currency}`;
+      for(const position of result.positions){const row=document.createElement('tr');for(const value of [position.ticket,position.symbol,position.side,displayLots(position.volume),Number(position.profit).toFixed(2)+' '+result.currency])row.append(text('td',value));const cell=text('td','Ready for review');bulkCloseCells.set(String(position.ticket),cell);row.append(cell);el('bulk-close-rows').append(row);}
+      el('bulk-close-status').textContent='Review the account and tickets, then confirm. This review expires in 60 seconds. Each position is sent at most once; no automatic retries.';el('bulk-close-confirm').textContent=`Confirm close ${result.positions.length} reviewed ${result.positions.length===1?'position':'positions'}`;el('bulk-close-confirm').hidden=false;
+      bulkCloseTimer=setTimeout(()=>{if(bulkCloseToken===result.preview){bulkCloseToken=null;el('bulk-close-confirm').hidden=true;el('bulk-close-status').textContent='Review expired. Close this screen and review again.';}},result.expires_in*1000);
+    }catch(error){if(version===bulkCloseRevision)el('bulk-close-status').textContent=error.message;}
+    finally{if(version===bulkCloseRevision){bulkCloseReviewing=false;closeLoading=false;updateCloseButtons();}}
+  }
+  el('close-all').onclick=()=>reviewBulkClose();
+  el('bulk-close-confirm').onclick=async()=>{
+    if(!bulkCloseToken||closing||submitting||closeLoading)return;const token=bulkCloseToken;bulkCloseToken=null;clearTimeout(bulkCloseTimer);closing=true;el('bulk-close-confirm').hidden=true;el('bulk-close-cancel').disabled=true;el('bulk-close-dismiss').disabled=true;for(const cell of bulkCloseCells.values())cell.textContent='Waiting for broker result…';el('bulk-close-status').textContent='Closing reviewed positions once. Wait for the broker results; do not submit another close.';updateCloseButtons();updateTicket();
+    try{
+      const result=await call('terminal/bulk-close-submit',{preview:token}),names={closed:'Closed',already_closed:'Already closed',partial:'Partially closed',submitted:'Submitted · verify in MT5',rejected:'Broker rejected',unknown:'Unknown · check MT5',not_sent:'Not sent'};
+      for(const item of result.results){const cell=bulkCloseCells.get(String(item.ticket));if(cell){cell.textContent=(names[item.status]||item.status)+(item.remaining_volume>0?' · '+displayLots(item.remaining_volume)+' lots remaining':'')+(item.message?' · '+item.message:'');cell.dataset.result=item.status;}}
+      el('bulk-close-status').textContent=`Finished · ${result.results.filter(item=>item.status==='closed'||item.status==='already_closed').length} of ${result.results.length} positions confirmed closed. ${result.message}`;
+    }catch(error){for(const cell of bulkCloseCells.values())cell.textContent='Outcome not verified · check MT5';el('bulk-close-status').textContent=error.message+' Check MT5 for the result of each reviewed position. Do not automatically retry.';}
+    finally{closing=false;el('bulk-close-cancel').disabled=false;el('bulk-close-cancel').textContent='Done';el('bulk-close-dismiss').disabled=false;updateCloseButtons();updateTicket();refresh();}
+  };
   async function reviewClose(position){
     if(closing||closeLoading||submitting)return;cancelClose();closeOperation='close';el('close-heading').textContent=`Close position · ${market?.demo?'DEMO':'LIVE'}`;el('close-confirm').textContent='Confirm close entire position';closeLoading=true;closePosition={...position};const version=closeRevision;
     el('close-review').hidden=false;el('close-summary').textContent=`Review closing #${position.ticket} · ${position.symbol} · ${position.type===0?'BUY':'SELL'} · entire ${position.volume} lots.`;
@@ -157,7 +186,7 @@
     finally{closing=false;closePosition=null;cancelOrder=null;el('close-cancel').disabled=false;el('close-cancel').textContent='Dismiss';updateCloseButtons();updateTicket();refresh();}
   };
   async function call(route,body={}){
-    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),route.startsWith('terminal/bulk-close')?120000:20000);
     try{const response=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Replay-Token':document.querySelector('meta[name="replay-token"]').content},body:JSON.stringify(body),signal:controller.signal});
       const value=await response.json();if(!response.ok)throw Error(value.error||'Request failed');return value;
     }catch(error){if(error.name==='AbortError')throw Error('Request timed out. For order submission, check MT5 positions/history before retrying.');throw error;}finally{clearTimeout(timeout);}
@@ -669,6 +698,20 @@
       renderWatchlist();renderAlerts();running=true;selectionChanged();
     }catch(error){el('feed').textContent='Waiting for MT5';status(error.message+(auto?' · Will retry automatically.':''));}finally{connecting=false;el('start').disabled=false;el('start').textContent=running?'Reconnect MT5':'Connect & load markets';}
   }
+  const collapsedTradeSymbols=new Set();
+  function displayLots(value){return Number(value).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:8});}
+  function symbolGroupedRows(kind,items,columns,currency,renderRow){
+    const groups=new Map();for(const item of items){if(!groups.has(item.symbol))groups.set(item.symbol,[]);groups.get(item.symbol).push(item);}
+    return [...groups].sort(([a],[b])=>a.localeCompare(b)).flatMap(([symbol,members])=>{
+      const key=JSON.stringify([scope,kind,symbol]),details=members.map(item=>{const row=renderRow(item);row.dataset.brokerRow=kind;row.dataset.brokerSymbol=symbol;row.hidden=collapsedTradeSymbols.has(key);return row;});
+      const header=document.createElement('tr'),cell=document.createElement('th'),button=text('button','','terminal-symbol-group-toggle'),arrow=text('span',collapsedTradeSymbols.has(key)?'▸':'▾');
+      header.className='terminal-symbol-group';cell.colSpan=columns;cell.scope='rowgroup';button.type='button';button.dataset.brokerSymbolGroup=kind+':'+symbol;button.setAttribute('aria-expanded',String(!collapsedTradeSymbols.has(key)));arrow.setAttribute('aria-hidden','true');
+      button.append(arrow,text('strong',symbol),text('span',`${members.length} ${kind==='position'?(members.length===1?'position':'positions'):(members.length===1?'pending order':'pending orders')}`,'terminal-symbol-group-count'));
+      if(kind==='position'){const profit=members.reduce((sum,item)=>sum+Number(item.profit),0),amount=Number.isFinite(profit)?`${profit<0?'−':profit>0?'+':''}${Math.abs(profit).toFixed(2)} ${currency}`:'Profit unavailable';button.append(text('span',amount,'terminal-symbol-group-profit '+(profit<0?'loss':'gain')));}
+      button.onclick=()=>{const collapse=!collapsedTradeSymbols.has(key);if(collapse)collapsedTradeSymbols.add(key);else collapsedTradeSymbols.delete(key);button.setAttribute('aria-expanded',String(!collapse));arrow.textContent=collapse?'▸':'▾';for(const row of details)row.hidden=collapse;};
+      const content=text('div','','terminal-symbol-group-content');content.append(button);if(kind==='position'){const close=text('button','Close this symbol','terminal-symbol-close-action');close.type='button';close.dataset.closeSymbol=symbol;close.setAttribute('aria-label','Close all positions for '+symbol);close.disabled=closing||closeLoading||submitting;close.onclick=()=>reviewBulkClose(symbol);content.append(close);}cell.append(content);header.append(cell);return [header,...details];
+    });
+  }
   async function refresh(){
     if(loading||!running||drawingDrag||orderDrag||conditionDrag||el('pane').hidden||document.hidden)return;
     loading=true;const version=revision;
@@ -685,14 +728,14 @@
       el('volume').min=next.volume_min;el('volume').max=next.volume_max;el('volume').step=next.volume_step;el('volume-info').textContent=`${next.volume_min}–${next.volume_max} lots · step ${next.volume_step} · spread ${format(next.ask-next.bid)}`;
       el('position-count').textContent=next.positions.length;
       if(closeToken&&closePosition&&!closing){const current=next.positions.find(p=>p.ticket===closePosition.ticket);if(!current||current.volume!==closePosition.volume||current.type!==closePosition.type||current.symbol!==closePosition.symbol){cancelClose(false);el('close-status').textContent='Position changed or is no longer open. Review it again before closing.';}}
-      const rows=next.positions.map(p=>{const row=document.createElement('tr');for(const value of [p.ticket,p.symbol,p.type===0?'BUY':'SELL',p.volume,p.price_open,p.price_current,p.sl||'—',p.tp||'—',Number(p.profit).toFixed(2)])row.append(text('td',value));row.lastChild.className=p.profit>=0?'gain':'loss';const action=document.createElement('td'),edit=text('button','Edit SL / TP');edit.type='button';edit.dataset.editPosition=p.ticket;edit.disabled=p.symbol!==symbol||submitting||closing;edit.onclick=()=>beginPositionEdit(p);action.append(brokerChartButton('position',p),edit);const button=text('button','Close','terminal-close-action');button.type='button';button.dataset.position=p.ticket;button.title='Review closing this entire position';button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewClose(p);action.append(button);row.append(action);return row;});
+      const rows=symbolGroupedRows('position',next.positions,10,next.currency,p=>{const row=document.createElement('tr');for(const value of [p.ticket,p.symbol,p.type===0?'BUY':'SELL',displayLots(p.volume),p.price_open,p.price_current,p.sl||'—',p.tp||'—',Number(p.profit).toFixed(2)])row.append(text('td',value));row.lastChild.className=p.profit>=0?'gain':'loss';const action=document.createElement('td'),edit=text('button','Edit SL / TP');edit.type='button';edit.dataset.editPosition=p.ticket;edit.disabled=p.symbol!==symbol||submitting||closing;edit.onclick=()=>beginPositionEdit(p);action.append(brokerChartButton('position',p),edit);const button=text('button','Close','terminal-close-action');button.type='button';button.dataset.position=p.ticket;button.title='Review closing this entire position';button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewClose(p);action.append(button);row.append(action);return row;});
       el('positions').replaceChildren(...(rows.length?rows:[(()=>{const row=document.createElement('tr'),cell=text('td','No open positions.');cell.colSpan=10;row.append(cell);return row;})()]));
       if(editingPosition&&!next.positions.some(p=>p.ticket===editingPosition.ticket)){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';el('order-summary').textContent='Position is no longer open. No amendment sent.';}
       const orders=next.orders||[];el('pending-count').textContent=orders.length;
       if(editingOrder&&!orders.some(order=>order.ticket===editingOrder.ticket)){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';el('order-summary').textContent='The order is no longer pending. Check positions before creating another order.';}
       if(closeToken&&cancelOrder&&!closing&&!orders.some(o=>o.ticket===cancelOrder.ticket)){cancelClose(false);el('close-status').textContent='Order is no longer pending. Check whether it filled in open positions.';}
       const orderNames={2:'BUY LIMIT',3:'SELL LIMIT',4:'BUY STOP',5:'SELL STOP',6:'BUY STOP LIMIT',7:'SELL STOP LIMIT'};
-      el('orders').replaceChildren(...(orders.length?orders.map(order=>{const row=document.createElement('tr');for(const value of [order.ticket,order.symbol,orderNames[order.type]||order.type,order.volume,order.price,order.sl||'—',order.tp||'—',brokerExpiryTime(order.expires_at)])row.append(text('td',value));const cell=document.createElement('td'),button=text('button','Cancel','terminal-cancel-action');button.type='button';button.dataset.order=order.ticket;button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewCancel(order);const edit=text('button','Edit');edit.type='button';edit.dataset.editOrder=order.ticket;edit.disabled=order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type)||submitting||closing;edit.onclick=()=>beginOrderEdit(order);cell.append(brokerChartButton('order',order),edit,button);row.append(cell);return row;}):[(()=>{const row=document.createElement('tr'),cell=text('td','No pending orders.');cell.colSpan=9;row.append(cell);return row;})()]));
+      el('orders').replaceChildren(...(orders.length?symbolGroupedRows('order',orders,9,next.currency,order=>{const row=document.createElement('tr');for(const value of [order.ticket,order.symbol,orderNames[order.type]||order.type,displayLots(order.volume),order.price,order.sl||'—',order.tp||'—',brokerExpiryTime(order.expires_at)])row.append(text('td',value));const cell=document.createElement('td'),button=text('button','Cancel','terminal-cancel-action');button.type='button';button.dataset.order=order.ticket;button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewCancel(order);const edit=text('button','Edit');edit.type='button';edit.dataset.editOrder=order.ticket;edit.disabled=order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type)||submitting||closing;edit.onclick=()=>beginOrderEdit(order);cell.append(brokerChartButton('order',order),edit,button);row.append(cell);return row;}):[(()=>{const row=document.createElement('tr'),cell=text('td','No pending orders.');cell.colSpan=9;row.append(cell);return row;})()]));
       if(tradeTab==='closed'&&(closedScope!==scope||Date.now()-closedAt>15000))loadClosed();
       updateTicket();renderMarket();status(stale?'Market is quiet or closed. Showing the latest available broker candles.':`${symbol} · ${bars.length} broker candles · ${next.interval_note||'Drawings and layouts save locally'}`);
       await checkConditions(next,version);

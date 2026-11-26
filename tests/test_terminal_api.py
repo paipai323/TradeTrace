@@ -17,6 +17,17 @@ class TerminalApiTests(unittest.TestCase):
                 getattr(monitor,route).assert_called_once_with({})
             monitor.signal_stop.assert_called_once_with({})
 
+    def test_bulk_close_routes_require_authentication_and_dispatch_once(self):
+        terminal=Mock()
+        with patch.object(server,'terminal',terminal):
+            for suffix,method in [('preview','bulk_close_preview'),('submit','bulk_close_submit')]:
+                getattr(terminal,method).return_value={'test':'bulk'}
+                route='/api/terminal/bulk-close-'+suffix
+                self.assertEqual(self.post(route,{'preview':'one-use'},token='wrong')[0],403)
+                getattr(terminal,method).assert_not_called()
+                self.assertEqual(self.post(route,{'preview':'one-use'}),(200,{'test':'bulk'}))
+                getattr(terminal,method).assert_called_once_with({'preview':'one-use'})
+
     def post(self, path, body, token=server.token):
         raw=json.dumps(body).encode()
         handler=server.Handler.__new__(server.Handler)
