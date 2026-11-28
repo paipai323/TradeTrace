@@ -371,6 +371,29 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .terminal-replay-origin{border-left:2px solid #78a7ff;z-index:7}
 .terminal-replay-origin[data-offscreen=true]{border-left-style:dotted}
 .terminal-replay-origin span{top:auto;bottom:8px;border-color:#5275ad;background:#18263d;color:#a9c7ff}
+
+/* Grouped watchlist: quote updates reuse these nodes and leave menus untouched. */
+#terminal-watchlist{max-height:min(52vh,600px);overflow:auto;scrollbar-gutter:stable}
+.terminal-watch-tools{display:flex;justify-content:flex-end;padding:0 0 8px}.terminal-watch-tools button{padding:5px 8px!important;color:#a9c7ff}
+.terminal-watch-editor{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0 0 10px}.terminal-watch-editor input{grid-column:1/-1;width:100%;box-sizing:border-box}
+.terminal-watch-message{font-size:11px;color:#efa99b;line-height:1.5;margin:5px 0}
+.terminal-watch-group{border-top:1px solid #29374a;margin:0 0 8px}.terminal-watch-group-header{display:flex;align-items:center;gap:3px;min-height:31px}
+#terminal-pane .terminal-watch-group-toggle{display:flex;align-items:center;gap:6px;flex:1;min-width:0;background:none;border:0;padding:7px 2px;color:#a2b3c9;text-align:left}
+.terminal-watch-group-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;letter-spacing:.045em;text-transform:uppercase}
+.terminal-watch-group-toggle small{font-size:9px;color:#647b98}.terminal-watch-chevron{font-size:11px;width:9px}
+#terminal-pane .terminal-watch-group-more{padding:3px 4px;background:none;border:0;font-size:17px;line-height:1;color:#8196b2}
+.terminal-watch-empty-group{font-size:10px;color:#627995;padding:5px 6px;margin:0;line-height:1.5}
+#terminal-pane .terminal-watch-row>.terminal-watch-flag{flex:0 0 19px;padding:7px 0!important;font-size:17px;text-align:center;color:#596d88}
+#terminal-pane .terminal-watch-row>.terminal-watch-symbol{flex:1;min-width:0;padding:9px 5px!important;text-align:left}
+#terminal-pane .terminal-watch-row>.terminal-watch-symbol strong{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#terminal-pane .terminal-watch-row>.terminal-watch-symbol small{margin-top:4px;font-size:10px;white-space:nowrap}
+#terminal-pane .terminal-watch-row>.terminal-watch-more{flex:0 0 20px;padding:5px 0!important;font-size:17px;color:#8499b5}
+.terminal-watch-row[draggable=true],.terminal-watch-group-header[draggable=true]{cursor:grab}.watch-drop-target{outline:1px solid #71d7c5;outline-offset:-1px;background:#18362f!important}
+.terminal-watch-menu{position:fixed;z-index:150;box-sizing:border-box;width:220px;max-width:calc(100vw - 16px);max-height:70vh;overflow:auto;background:#152235;border:1px solid #405674;border-radius:8px;padding:6px;box-shadow:0 12px 35px #0009;color:#d9e4f2;font:12px/1.4 'Segoe UI',sans-serif}
+.terminal-watch-menu[hidden]{display:none!important}.terminal-watch-menu>strong{display:block;padding:5px 8px 8px;font-size:11px;color:#8fa7c5}
+.terminal-watch-menu>button{display:flex;align-items:center;gap:9px;width:100%;padding:8px;border:0;border-radius:4px;text-align:left;background:none;color:inherit;font:inherit;cursor:pointer}
+.terminal-watch-menu>button:hover,.terminal-watch-menu>button:focus-visible{background:#273b55;outline:1px solid #7898bf}.terminal-watch-menu>button:disabled{opacity:.35;cursor:default}
+.terminal-watch-swatch{width:12px;height:12px;flex:0 0 12px;border-radius:2px}.terminal-watch-flag:focus-visible,.terminal-watch-more:focus-visible,.terminal-watch-group-more:focus-visible{outline:1px solid #78a7ff!important}
 #terminal-pane.is-selecting-replay .terminal-drawing-tools{opacity:.45;pointer-events:none}
 #terminal-pane.is-selecting-replay #terminal-replay-select{color:#e4bd70;border-color:#a6884d}
 @media(max-width:800px){#terminal-pane.is-replay .terminal-shell{overflow:auto}#terminal-pane.is-replay .terminal-replay-sidebar{grid-column:1;grid-row:2;max-height:220px}#terminal-pane.is-replay .terminal-center{min-height:350px}.terminal-replay-controls{gap:5px}#terminal-replay-zone{display:none}}

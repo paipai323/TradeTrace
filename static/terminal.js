@@ -3,6 +3,8 @@
   'use strict';
   const el=name=>document.getElementById('terminal-'+name), A=window.TerminalAnalysis, L=window.LightweightCharts;
   if(!L||!A){el('status').textContent='Chart library did not load. Restart the app and refresh.';return;}
+  const W=window.TerminalWatchlist;
+  if(!W){el('status').textContent='Watchlist did not load. Restart the app and refresh.';return;}
   let replayMode=false,replaySession=null,replayBusy=false,replayRequest=0,replayTimer=null,replayEpoch=0;
   let replaySelection=null,replayLiveSelection=null,replayClock=null;
   let replayPicking=false,replayPickerPointer=null,replayPickerNotice='';
@@ -13,7 +15,9 @@
   el('practice').onclick=()=>replayMode?leaveReplay():enterReplay();
   const storageKey='tradetrace.terminal.v2';
   let saved={};try{saved=JSON.parse(localStorage.getItem(storageKey)||'{}');if(!saved||typeof saved!=='object'||Array.isArray(saved))saved={};}catch(_){saved={};}
-  const indicators=['sma','ema','bb','rsi','macd','volume-indicator','no-wick'];
+  const sessionChoices=[['sydney','Sydney'],['tokyo','Tokyo'],['london','London'],['new-york','New York']];
+  const sessionControls=['sessions',...sessionChoices.map(([id])=>'session-'+id)];
+  const indicators=['sma','ema','bb','rsi','macd','volume-indicator','no-wick',...sessionControls];
   let noWickMarkers=null,noWickKey='';
   let chart, main, overlays={}, primitive, priceLines=[], market=null, bars=[], symbols=[], quotes={}, scope='offline';
   let nextAutoConnect=0,autoReconnectBlocked=false;
@@ -538,8 +542,19 @@
     attached({requestUpdate}){this.requestUpdate=requestUpdate;}
     detached(){this.requestUpdate=null;}
     updateAllViews(){}
-    paneViews(){return [{zOrder:()=> 'top',renderer:()=>({draw:target=>target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>renderDrawings(ctx,mediaSize))})}];}
+    paneViews(){return [
+      {zOrder:()=> 'bottom',renderer:()=>({draw:target=>target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>renderSessions(ctx,mediaSize))})},
+      {zOrder:()=> 'top',renderer:()=>({draw:target=>target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>renderDrawings(ctx,mediaSize))})}
+    ];}
     update(){this.requestUpdate?.();}
+  }
+  function renderSessions(ctx,size){
+    if(!el('sessions').checked||!chart||!window.TerminalSessions)return;
+    const scale=chart.timeScale(),range=scale.getVisibleLogicalRange();if(!range)return;
+    const origin=Math.floor(range.from),x=scale.logicalToCoordinate(origin),next=scale.logicalToCoordinate(origin+1);
+    if(!Number.isFinite(x)||!Number.isFinite(next))return;
+    const selected=sessionChoices.filter(([id])=>el('session-'+id).checked).map(([,name])=>name);
+    window.TerminalSessions.draw(ctx,size,{bars,interval:intervalSeconds(),range,selected,coordinate:logical=>x+(logical-origin)*(next-x)});
   }
   function renderDrawings(ctx,size){
     if(!chart||!main)return;
@@ -701,10 +716,8 @@
   function clearMarket(){resetLiveEarlier();clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();market=null;renderTrendDashboard(null);queueTicketEstimate();bars=[];renderNoWick();renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
   function selectionChanged(){if(replayMode){changeReplaySelection();return;}revision++;clearMarket();setTool('cursor');persist();renderWatchlist();refresh();}
   function chooseSymbol(symbol){if(!symbols.includes(symbol))return;el('symbol').value=symbol;el('search').value='';el('search-results').hidden=true;selectionChanged();}
-  function renderWatchlist(){
-    const rows=state.watch.map(symbol=>{const row=text('div','',symbol===el('symbol').value?'terminal-watch-row active':'terminal-watch-row');const button=text('button','');button.type='button';button.append(text('strong',symbol),text('small',!replayMode&&quotes[symbol]?String(quotes[symbol].bid):'—'));button.onclick=()=>chooseSymbol(symbol);const remove=text('button','×');remove.type='button';remove.title='Remove '+symbol;remove.onclick=()=>{state.watch=state.watch.filter(s=>s!==symbol);persist();renderWatchlist();};row.append(button,remove);return row;});
-    el('watchlist').replaceChildren(...(rows.length?rows:[text('p','Add markets using search or ＋ Add.')]));
-  }
+  const watchlist=W.mount(el('watchlist'),{getState:()=>state,onChange:persist,onSelect:chooseSymbol});
+  function renderWatchlist(){watchlist.render({scope,selected:el('symbol').value,quotes,replay:replayMode});}
   el('search').oninput=()=>{const query=el('search').value.trim().toLowerCase();el('search-results').hidden=!query;el('search-results').replaceChildren(...symbols.filter(s=>s.toLowerCase().includes(query)).slice(0,25).map(symbol=>{const button=text('button',symbol);button.type='button';button.onclick=()=>{if(!state.watch.includes(symbol)&&state.watch.length<20)state.watch.push(symbol);chooseSymbol(symbol);};return button;}));};
   el('pin').onclick=()=>{const symbol=el('symbol').value;if(!symbol)return;if(!state.watch.includes(symbol)){if(state.watch.length>=20){status('Watchlist supports up to 20 markets. Remove one to add another.');return;}state.watch.push(symbol);persist();renderWatchlist();}};
   function renderAlerts(){el('alert-list').replaceChildren(...state.alerts.map(alert=>{const row=text('div','',alert.fired?'terminal-alert fired':'terminal-alert');row.append(text('strong',`${alert.symbol} ${alert.direction==='above'?'≥':'≤'} ${alert.price}`),text('small',alert.fired?'Triggered '+new Date(alert.fired).toLocaleTimeString():'Armed'));const button=text('button','×');button.type='button';button.title='Remove alert';button.onclick=()=>{state.alerts=state.alerts.filter(a=>a.id!==alert.id);persist();renderAlerts();};row.append(button);return row;}));}
@@ -717,7 +730,7 @@
       if(auto&&window.mt5Startup)await window.mt5Startup;
       status('Connecting to your running MT5 terminal…');const session=await call('session');if(!session.connected){const account=await call('connect',{path:document.getElementById('path').value||document.getElementById('terminals').value});if(typeof showAccount==='function')showAccount(account);}
       const data=await call('terminal/symbols');const nextScope=JSON.stringify([data.server,data.account]);
-      if(scope!==nextScope){invalidate();scope=nextScope;const source=saved.workspaces?.[scope]||{};state={watch:safeList(source.watch).filter(s=>typeof s==='string').slice(0,20),drawings:source.drawings&&typeof source.drawings==='object'?source.drawings:{},alerts:safeList(source.alerts).filter(a=>a&&typeof a.symbol==='string'&&Number.isFinite(a.price)).slice(0,20),views:source.views&&typeof source.views==='object'?source.views:{}};state.drawings=A.shareDrawingTimeframes(state.drawings,scope);quotes={};}
+      if(scope!==nextScope){invalidate();scope=nextScope;const source=saved.workspaces?.[scope]||{};state={watch:safeList(source.watch).filter(s=>typeof s==='string').slice(0,20),drawings:source.drawings&&typeof source.drawings==='object'?source.drawings:{},alerts:safeList(source.alerts).filter(a=>a&&typeof a.symbol==='string'&&Number.isFinite(a.price)).slice(0,20),views:source.views&&typeof source.views==='object'?source.views:{}};state.watchGroups=source.watchGroups;state.watchGroupBySymbol=source.watchGroupBySymbol;state.watchFlags=source.watchFlags;state.watchUngroupedCollapsed=source.watchUngroupedCollapsed;W.normalize(state);state.drawings=A.shareDrawingTimeframes(state.drawings,scope);quotes={};}
       symbols=data.symbols;el('symbol').replaceChildren(...symbols.map(name=>new Option(name,name)));el('symbol').disabled=!symbols.length;
       if(!symbols.length)throw Error('Your broker returned no symbols. Check MT5 connection.');
       if(!state.watch.length)state.watch=(data.visible?.length?data.visible:symbols).slice(0,6);state.watch=state.watch.filter(s=>symbols.includes(s));
@@ -799,7 +812,8 @@
   el('start').onclick=()=>connectWorkspace();
   el('settings').onclick=()=>{const open=document.body.classList.toggle('terminal-connection-open');el('settings').setAttribute('aria-expanded',String(open));document.getElementById('connection-settings').open=open;if(open)document.querySelector('.connection').scrollIntoView({block:'start'});};
   el('symbol').onchange=selectionChanged;el('timeframe').onchange=()=>chooseInterval(el('timeframe').value);
-  for(const name of [...indicators,'style'])el(name).onchange=()=>{buildChart();setTool(tool);persist();};
+  for(const name of sessionControls)el(name).onchange=()=>{primitive?.update();persist();};
+  for(const name of [...indicators.filter(name=>!sessionControls.includes(name)),'style'])el(name).onchange=()=>{buildChart();setTool(tool);persist();};
   document.querySelectorAll('[data-drawing]').forEach(button=>button.onclick=()=>setTool(button.dataset.drawing));
   el('plan-form').onsubmit=event=>{
     event.preventDefault();const item=currentDrawings()[selectedDrawing];if(!isPosition(item)||item.locked)return;

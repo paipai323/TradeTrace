@@ -41,7 +41,7 @@ VERSION = '1.18.0'
 APP_ID = 'local-mt5-replay'
 APP_ROOT = Path(__file__).resolve().parent
 BUILD = hashlib.sha256(b''.join((APP_ROOT / f).read_bytes() for f in
-    ['chart_practice.py', 'static/practice.html', 'static/practice.css', 'static/practice.js', 'static/practice-session.js', 'bulk_close.py','telegram_notifications.py','no_wick_alerts.py','desktop_notifications.py','static/no-wick-alerts.js','external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
+    ['static/terminal-sessions.js', 'static/terminal-watchlist.js', 'chart_practice.py', 'static/practice.html', 'static/practice.css', 'static/practice.js', 'static/practice-session.js', 'bulk_close.py','telegram_notifications.py','no_wick_alerts.py','desktop_notifications.py','static/no-wick-alerts.js','external_eas.py', 'strategy_backtest.py', 'mt5/TradeTraceExternal.mqh', 'static/external-eas.js', 'server_strategy.py', 'strategy_bridge.py', 'mt5/TradeTraceStrategy.mqh', 'static/terminal-strategy.js', 'ea_bridge.py', 'mt5/TradeTraceEA.mq5', 'mt5/TradeTraceCore.mqh', 'mt5/TradeTraceJob.mqh', 'mt5/TradeTraceJSON.mqh', 'mt5/TradeTraceSelfTest.mqh', 'backtest.py', 'restart_resume.py', 'keep_awake.py', 'monitor_store.py', 'condition_estimate.py', 'entry_quality.py', 'condition_engine.py', 'condition_monitor.py', 'timeframes.py', 'terminal.py', 'static/terminal.js', 'static/terminal.css', 'static/terminal.html', 'static/terminal-analysis.js', 'static/terminal-conditions.js', 'static/vendor/lightweight-charts-5.0.9.js', 'server.py', 'core.py', 'credentials.py', 'journal.py', 'static/journal.js', 'static/journal.css', 'static/app.js', 'static/connection.js', 'static/index.html', 'static/style.css', 'native_history.py'])).hexdigest()[:12]
 
 
 def health():
@@ -104,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         routes['/no-wick-alerts.js'] = ('no-wick-alerts.js', 'text/javascript')
         routes['/external-eas.js'] = ('external-eas.js', 'text/javascript')
         routes['/terminal-strategy.js'] = ('terminal-strategy.js', 'text/javascript')
+        routes['/terminal-watchlist.js'] = ('terminal-watchlist.js', 'text/javascript')
+        routes['/terminal-sessions.js'] = ('terminal-sessions.js', 'text/javascript')
         routes['/terminal.js'] = ('terminal.js', 'text/javascript')
         routes['/terminal.css'] = ('terminal.css', 'text/css')
         routes['/terminal-analysis.js'] = ('terminal-analysis.js', 'text/javascript')

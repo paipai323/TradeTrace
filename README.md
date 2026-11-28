@@ -7,6 +7,20 @@ edge. Loaded history stays available through quote refreshes and is kept separat
 for each account, symbol and interval. Older pages preserve the current chart
 position, zoom and price scale. Broker and MT5 history availability still applies.
 
+## Watchlist groups and flags
+
+Use **＋ Group** beneath market search to create a section. Drag symbols between
+groups or into a different order; the **⋯** menu also provides Move to group and
+Move up/down actions for keyboard and touch use. Group **⋯** menus rename, reorder
+or delete sections. Deleting a group keeps its symbols in Ungrouped. Click a group
+heading to collapse or expand it.
+
+Click the flag beside a symbol to choose a color or clear its mark. Each symbol
+belongs to one group; its flag stays with it when moved. Groups, order, collapse
+state and flags save locally for the connected MT5 account. Quote updates keep
+open menus, keyboard focus and watchlist scroll in place. Existing watchlist limits
+and alert imports are unchanged.
+
 ## Chart replay practice
 
 In **Terminal**, choose **Replay**, move over the chart to preview the start marker,
