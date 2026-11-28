@@ -2,6 +2,41 @@
 
 A private local-browser Windows workspace for MT5 market analysis, market orders, and a trading journal with historical trade replay.
 
+Live Terminal charts automatically load older candles when you pan toward the left
+edge. Loaded history stays available through quote refreshes and is kept separately
+for each account, symbol and interval. Older pages preserve the current chart
+position, zoom and price scale. Broker and MT5 history availability still applies.
+
+## Chart replay practice
+
+In **Terminal**, choose **Replay**, move over the chart to preview the start marker,
+then click a candle. That candle and everything after it stay hidden until you
+step or play. Dragging pans the chart without selecting a start. **Select start**
+temporarily shows the full loaded chart, including later candles, so you can choose
+another starting point. Practice actions pause during selection. **Escape** or
+**Cancel selection** restores the previous replay, viewport and trades.
+The date picker can jump to another past session and loads history automatically.
+Symbol and start changes begin a new
+session, while timeframe changes continue from the revealed clock. Changing a
+session with trades asks before discarding them. Native MT5 intervals are supported.
+
+Choose **Draw Long** or **Draw Short**, click the chart, and drag the existing
+entry, stop and target handles. Choose **Practice entry**, then **Next candle** or
+**Play**. Entries fill at the next candle open; the drawn entry is a planning
+reference, not a limit order. You can cancel an unfilled entry or close an open
+practice trade at the last revealed close. Session results show price movement
+and R. Drawing tools and indicators remain available; indicators use revealed
+candles only. Replay starts with up to 150 context candles and 300 practice candles.
+Panning toward the left edge automatically loads older closed candles in batches,
+using cached history first and then MT5. Your chart position, zoom, price scale,
+replay clock and trades stay unchanged. Loading stops when MT5 has no earlier
+history; availability depends on the broker and the history downloaded in MT5.
+
+Click **Replay** again to restore the live chart and its drawings. Replay trades and
+drawings are temporary. Broker order actions and new automation starts are blocked
+in replay; existing server monitors continue independently. Simulated fills exclude
+spreads, fees and slippage, and use the stop first if both SL and TP touch in one bar.
+
 The application lives at the repository root. Run `Install.cmd` once, then
 `Start.cmd`. Python modules sit beside the launcher, browser assets are in
 `static/`, and automated checks are in `tests/`. Local journal data and the

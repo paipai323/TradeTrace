@@ -69,6 +69,40 @@ class Terminal:
         self.bridge.check()
         return dict(quotes=quotes, account=str(account.login), server=account.server)
 
+    def earlier(self, body):
+        """Read a bounded older page without requesting or changing broker exposure."""
+        from chart_practice import load_earlier, _closed_at
+        symbol, frame, before = body.get('symbol'), body.get('timeframe'), body.get('before')
+        if not isinstance(symbol, str) or not 0 < len(symbol) <= 128:
+            raise ValueError('Choose a broker symbol.')
+        unit, count = interval(frame)
+        if type(before) is not int or not 0 < before < int(time.time()):
+            raise ValueError('Choose a valid history cursor in the past.')
+        if frame in NATIVE:
+            result = load_earlier(self, body)
+            _, account = self.connection()
+            return dict(result, account=str(account.login), server=account.server)
+        mt, account = self.connection()
+        if mt.symbol_info(symbol) is None or not mt.symbol_select(symbol, True):
+            raise ValueError('Select an available broker symbol.')
+        end = datetime.fromtimestamp(before, timezone.utc) - timedelta(microseconds=1)
+        if unit == 'S':
+            start = datetime.fromtimestamp(max(0, before - 1200), timezone.utc)
+            rows = mt.copy_ticks_range(symbol, start, end, mt.COPY_TICKS_INFO)
+            values = aggregate(rows, frame, ticks=True) if rows is not None else None
+        else:
+            source = {'M':'M1','H':'H1','D':'D1','W':'W1','MN':'MN1'}[unit]
+            rows = mt.copy_rates_from(symbol, getattr(mt, 'TIMEFRAME_' + source), end, min(60000, count * 152))
+            values = aggregate(rows, frame) if rows is not None else None
+        if values is None:
+            raise ValueError('Earlier broker history is unavailable. Try again after MT5 loads history.')
+        self.bridge.check()
+        candles = [dict(time=int(row[0] / 1000), open=row[1], high=row[2], low=row[3], close=row[4], volume=row[5])
+                   for row in values if row[0] / 1000 < before and _closed_at({'time':int(row[0] / 1000)}, frame) <= before][-150:]
+        next_before=max(0,before-1200) if unit=='S' and not candles else None
+        return dict(candles=candles, exhausted=not candles and (unit!='S' or next_before==0), next_before=next_before, symbol=symbol, timeframe=frame, before=before,
+                    account=str(account.login), server=account.server)
+
     def market(self, body):
         mt, account = self.connection()
         symbol = str(body.get('symbol', ''))

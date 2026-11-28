@@ -8,6 +8,7 @@
  const active=new Set(['running','queued','paused','finishing']);
  const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node;};
  async function call(action,body={}){
+  if(action==='start'&&document.getElementById('terminal-pane').classList.contains('is-replay'))throw Error('Switch to Live mode to start a strategy.');
   const response=await fetch('/api/terminal/strategy/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Replay-Token':document.querySelector('meta[name=replay-token]').content},body:JSON.stringify(body)});
   const value=await response.json();if(!response.ok||value.error)throw Error(value.error||'Strategy request failed');return value;
  }

@@ -349,3 +349,39 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .terminal-symbol-group-content{display:flex;align-items:center;gap:10px;padding-right:10px}.terminal-symbol-group-content>.terminal-symbol-group-toggle{flex:1;min-width:0}.terminal-symbol-close-action{flex-shrink:0;font-size:11px;white-space:nowrap}
 #terminal-bulk-close-dialog{width:min(900px,calc(100vw - 24px));max-height:90dvh;box-sizing:border-box;overflow:auto;background:#101c2a;color:#e4edf7;border:1px solid #52667c;border-radius:12px;padding:20px}#terminal-bulk-close-dialog::backdrop{background:#000a}#terminal-bulk-close-dialog header{display:flex;gap:16px;justify-content:space-between;align-items:start;height:auto}#terminal-bulk-close-dialog h2{margin:0;font-size:20px}#terminal-bulk-close-dialog p{font-size:13px;line-height:1.6;overflow-wrap:anywhere}#terminal-bulk-close-dialog header button{flex-shrink:0}#terminal-bulk-close-dialog .terminal-table{overflow:auto}#terminal-bulk-close-dialog table{width:100%}#terminal-bulk-close-dialog td{font-size:12px}#terminal-bulk-close-dialog td:last-child{white-space:normal;min-width:180px}#terminal-bulk-close-dialog footer{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}#terminal-bulk-close-confirm{color:#ffe4e9;background:#733c49;border-color:#bd6a7c}#terminal-bulk-close-dialog [data-result=closed]{color:#70e4c2}#terminal-bulk-close-dialog [data-result=unknown],#terminal-bulk-close-dialog [data-result=partial],#terminal-bulk-close-dialog [data-result=rejected]{color:#ffd58b}
 @media(max-width:550px){#terminal-bulk-close-dialog{padding:12px;width:calc(100vw - 12px)}.terminal-symbol-group-content{gap:5px;padding-right:5px}}
+
+/* Replay reuses the Terminal chart, tools and indicator panes. */
+.terminal-replay-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;padding:9px 0 0;border-top:1px solid #38445a}
+.terminal-replay-controls label{display:flex;align-items:center;gap:6px;font-size:11px}.terminal-replay-controls small{font-size:10px;color:#8b9bb1}
+.terminal-replay-badge{font-size:10px;letter-spacing:.08em;color:#e4bd70}.terminal-replay-sidebar{grid-column:5;min-width:0;overflow:auto;padding:18px 14px;background:#101925;border-left:1px solid #263348}
+.terminal-replay-sidebar p{font-size:12px;line-height:1.6;color:#9baec8}.terminal-replay-directions{display:flex;gap:6px;margin:16px 0}
+#terminal-replay-enter{width:100%;color:#70e4c2;border-color:#3c7163;background:#19372f}#terminal-replay-position{color:#e4bd70;white-space:pre-line}#terminal-replay-notice{color:#b8c9df}
+#terminal-pane.is-replay #terminal-setup-sidebar,#terminal-pane.is-replay #terminal-plan-ticket,#terminal-pane.is-replay #terminal-plan-ticket+p,
+#terminal-pane.is-replay #terminal-drawing-condition,#terminal-pane.is-replay #terminal-trend-readings,#terminal-pane.is-replay #terminal-strategy-open,
+#terminal-pane.is-replay #terminal-external-open,#terminal-pane.is-replay #terminal-toggle-ticket,#terminal-pane.is-replay #terminal-start,#terminal-pane.is-replay .terminal-trend-dashboard,
+#terminal-pane.is-replay #terminal-monitor-workspace,#terminal-pane.is-replay #terminal-chart-review,
+#terminal-pane.is-replay .terminal-positions-panel>:not(#terminal-replay-results){display:none!important}
+#terminal-pane.is-replay #terminal-practice{color:#e4bd70;border-color:#a6884d}#terminal-pane.is-replay #terminal-replay-results{height:100%;overflow:auto}
+#terminal-replay-progress,#terminal-replay-summary{font-size:11px;color:#9baec8}#terminal-replay-trades{width:100%}
+#terminal-pane.is-replay [data-no-wick-alerts-open]{display:none!important}
+#terminal-pane.is-replay .terminal-alerts{display:none!important}
+#terminal-pane.is-replay #terminal-analysis-menu,#terminal-pane.is-replay .terminal-broker-visibility{display:none!important}
+.terminal-replay-picker{position:absolute;top:0;width:0;border-left:2px dashed #e4bd70;pointer-events:none;z-index:8}
+.terminal-replay-picker span{position:absolute;top:8px;left:8px;padding:7px 10px;border:1px solid #a6884d;border-radius:5px;background:#29251b;color:#ffe1a0;font-size:11px;white-space:nowrap}
+.terminal-replay-origin{border-left:2px solid #78a7ff;z-index:7}
+.terminal-replay-origin[data-offscreen=true]{border-left-style:dotted}
+.terminal-replay-origin span{top:auto;bottom:8px;border-color:#5275ad;background:#18263d;color:#a9c7ff}
+#terminal-pane.is-selecting-replay .terminal-drawing-tools{opacity:.45;pointer-events:none}
+#terminal-pane.is-selecting-replay #terminal-replay-select{color:#e4bd70;border-color:#a6884d}
+@media(max-width:800px){#terminal-pane.is-replay .terminal-shell{overflow:auto}#terminal-pane.is-replay .terminal-replay-sidebar{grid-column:1;grid-row:2;max-height:220px}#terminal-pane.is-replay .terminal-center{min-height:350px}.terminal-replay-controls{gap:5px}#terminal-replay-zone{display:none}}
+@media(max-width:800px){
+  body:has(#terminal-pane.is-replay:not([hidden])){height:auto;min-height:100dvh;overflow:auto}
+  body:has(#terminal-pane.is-replay:not([hidden])) main{flex:none;overflow:visible}
+  #terminal-pane.is-replay:not([hidden]){display:block;overflow:visible}
+  #terminal-pane.is-replay .terminal-shell{overflow:visible}
+  #terminal-pane.is-replay .terminal-center{height:auto;min-height:0;overflow:visible}
+  #terminal-pane.is-replay .terminal-chart-area{height:360px!important;min-height:360px!important;flex:0 0 360px!important}
+  #terminal-pane.is-replay .terminal-replay-sidebar{max-height:none;overflow:visible}
+  #terminal-pane.is-replay .terminal-positions-panel{height:auto;min-height:130px;margin-top:8px}
+  #terminal-pane.is-replay .terminal-position-plan{max-height:none}
+}
