@@ -1,5 +1,7 @@
 const assert=require('node:assert/strict');
 const A=require('../static/terminal-analysis.js');
+assert.equal(A.pipSize(5),.0001);assert.equal(A.pipSize(4),.0001);
+assert.equal(A.pipSize(3),.01);assert.equal(A.pipSize(2),.01);
 const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,`${actual} != ${expected}`);
 assert.deepEqual(A.sma([1,2,3,4,5],3),[null,null,2,3,4]);
 assert.deepEqual(A.ema([1,2,3,4,5],3),[null,null,2,3,4]);

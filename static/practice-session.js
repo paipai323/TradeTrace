@@ -8,6 +8,7 @@ class PracticeSession {
     this.position = null;
     this.trades = [];
     this.message = '';
+    this.history = [];
   }
 
   get last() {
@@ -33,6 +34,7 @@ class PracticeSession {
 
   step() {
     if (this.finished) return;
+    this.history.push({pending:this.pending&&{...this.pending},position:this.position&&{...this.position},trades:this.trades.length,message:this.message});
     const bar = this.data.candles[this.index++];
     this.message = '';
     if (this.pending) {
@@ -54,6 +56,17 @@ class PracticeSession {
     else if (stop !== null && (adverse - stop) * direction <= 0) this.exit(stop, 'Stop');
     else if (target !== null && (favorable - target) * direction >= 0) this.exit(target, 'Target');
     return bar;
+  }
+
+  previous() {
+    const snapshot=this.history.pop();
+    if(!snapshot)return;
+    this.index--;
+    this.pending=snapshot.pending;
+    this.position=snapshot.position;
+    this.trades.length=snapshot.trades;
+    this.message=snapshot.message;
+    return this.last;
   }
 
   exit(price = this.last.close, reason = 'Manual close') {

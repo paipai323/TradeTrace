@@ -287,9 +287,8 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .terminal-analysis-presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.terminal-analysis-presets button{flex:1;padding:8px 6px!important;white-space:nowrap}.terminal-analysis-presets button[aria-pressed=true],.terminal-key-level-value[aria-pressed=true]{border-color:#70e4c2;color:#70e4c2;background:#19372f}#terminal-analysis-legend{font-size:10px}button.terminal-key-level-value{cursor:pointer}button.terminal-key-level-value:hover{border-color:#ffe08a}
 
 /* Selected plans keep a compact summary until numeric editing is requested. */
-.terminal-position-plan{padding:8px 14px;flex:0 0 auto;max-height:32%;overflow:auto}.terminal-position-plan .terminal-panel-title{margin-bottom:3px}.terminal-position-plan #terminal-plan-metrics{margin:4px 0;font-size:10px;line-height:1.4}#terminal-plan-details>summary{cursor:pointer;color:#a9c6e8;font-size:11px;padding:5px 0;list-style-position:inside}#terminal-plan-details[open]{padding-bottom:4px}#terminal-plan-details form{margin-top:8px}#terminal-plan-details p{margin:7px 0;font-size:10px}#terminal-plan-close{padding:4px 8px;font-size:10px}.terminal-center:has(#terminal-position-plan:not([hidden])) #terminal-selection-values{display:none}@media(max-width:650px){.terminal-position-plan{padding:7px 10px;max-height:35%}#terminal-plan-details form{display:grid;grid-template-columns:1fr 1fr}#terminal-plan-details label{min-width:0}}
+.terminal-position-plan{padding:8px 14px;flex:0 0 auto;max-height:32%;overflow:auto}.terminal-position-plan .terminal-panel-title{margin-bottom:3px}.terminal-position-plan #terminal-plan-metrics{margin:4px 0;font-size:10px;line-height:1.4}#terminal-plan-details>summary{cursor:pointer;color:#a9c6e8;font-size:11px;padding:5px 0;list-style-position:inside}#terminal-plan-details[open]{padding-bottom:4px}#terminal-plan-details form{margin-top:8px}#terminal-plan-details p{margin:7px 0;font-size:10px}#terminal-plan-close{padding:4px 8px;font-size:10px}@media(max-width:650px){.terminal-position-plan{padding:7px 10px;max-height:35%}#terminal-plan-details form{display:grid;grid-template-columns:1fr 1fr}#terminal-plan-details label{min-width:0}}
 
-@media(max-width:650px){.terminal-center:has(#terminal-position-plan:not([hidden])){overflow-y:auto;overscroll-behavior:contain}.terminal-center:has(#terminal-position-plan:not([hidden]))>.terminal-chart-area{flex:0 0 260px!important;min-height:260px!important}.terminal-center:has(#terminal-position-plan:not([hidden]))>.terminal-chart-heading,.terminal-center:has(#terminal-position-plan:not([hidden]))>.terminal-drawing-tools{flex-shrink:0}}
 
 .terminal-drawing-menu{position:fixed;z-index:150;min-width:170px;max-width:calc(100vw - 16px);padding:6px;background:#142233;border:1px solid #415770;border-radius:7px;box-shadow:0 10px 25px #0008}.terminal-drawing-menu:not([hidden]){display:grid;gap:4px}.terminal-drawing-menu button{text-align:left;border:0;background:transparent;padding:10px 12px}.terminal-drawing-menu button:hover,.terminal-drawing-menu button:focus-visible{background:#263c52}
 
@@ -353,6 +352,20 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 /* Replay reuses the Terminal chart, tools and indicator panes. */
 .terminal-replay-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;padding:9px 0 0;border-top:1px solid #38445a}
 .terminal-replay-controls label{display:flex;align-items:center;gap:6px;font-size:11px}.terminal-replay-controls small{font-size:10px;color:#8b9bb1}
+.terminal-replay-origin,.terminal-replay-navigation,.terminal-replay-options{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.terminal-replay-controls{column-gap:20px;row-gap:12px;padding:12px 0 4px}
+.terminal-replay-origin{gap:8px}.terminal-replay-origin .terminal-replay-badge{font-size:10px;letter-spacing:.06em;margin-right:4px}
+.terminal-replay-transport{display:flex;align-items:center;gap:3px;padding:4px;border:1px solid #34465f;border-radius:9px;background:#0b1421}
+.terminal-replay-transport button{min-height:36px;min-width:76px;border-color:transparent;background:transparent;padding:8px 12px}
+.terminal-replay-transport button:not(:disabled):hover{background:#24364b;border-color:#496582}
+#terminal-replay-play{min-width:68px;background:#205648;color:#b4f3dc;border-color:#3b826b;font-weight:700}
+#terminal-replay-play:not(:disabled):hover{background:#2a705b;border-color:#70cda8}
+.terminal-replay-controls button:disabled{opacity:.4;cursor:default}
+.terminal-replay-step-size{color:#9bafc8}#terminal-replay-bars{width:56px;min-height:36px;text-align:center;padding:7px 4px;font-variant-numeric:tabular-nums}
+.terminal-replay-options{gap:8px}.terminal-replay-options label{color:#9bafc8}#terminal-replay-restart{background:transparent;border-color:transparent;color:#9bafc8}
+#terminal-replay-restart:not(:disabled):hover{color:#e2edf9;border-color:#34465f;background:#192638}
+#terminal-replay-progress{margin-left:auto;color:#8fa4bd;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:650px){.terminal-replay-origin{width:100%}.terminal-replay-origin .terminal-replay-badge{width:100%;margin-bottom:2px}.terminal-replay-date{flex:1}.terminal-replay-date input{min-width:0;width:100%}.terminal-replay-navigation{gap:8px;width:100%;justify-content:space-between}.terminal-replay-transport button{min-width:60px;padding:8px 9px}.terminal-replay-step-size{gap:4px!important;font-size:10px!important}#terminal-replay-bars{width:44px}.terminal-replay-options{flex:1}#terminal-replay-progress{margin-left:0}}
 .terminal-replay-badge{font-size:10px;letter-spacing:.08em;color:#e4bd70}.terminal-replay-sidebar{grid-column:5;min-width:0;overflow:auto;padding:18px 14px;background:#101925;border-left:1px solid #263348}
 .terminal-replay-sidebar p{font-size:12px;line-height:1.6;color:#9baec8}.terminal-replay-directions{display:flex;gap:6px;margin:16px 0}
 #terminal-replay-enter{width:100%;color:#70e4c2;border-color:#3c7163;background:#19372f}#terminal-replay-position{color:#e4bd70;white-space:pre-line}#terminal-replay-notice{color:#b8c9df}
@@ -408,3 +421,16 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
   #terminal-pane.is-replay .terminal-positions-panel{height:auto;min-height:130px;margin-top:8px}
   #terminal-pane.is-replay .terminal-position-plan{max-height:none}
 }
+
+#terminal-position-plan{width:min(560px,calc(100vw - 32px));max-height:80dvh;padding:20px;border:1px solid #415770;border-radius:12px;box-shadow:0 20px 70px #0009;color:#d9e6f5;overflow:auto}#terminal-position-plan:not([open]){display:none}#terminal-position-plan::backdrop{background:#050a1280}#terminal-position-plan .terminal-panel-title{margin-bottom:12px}#terminal-position-plan form{display:grid;grid-template-columns:1fr 1fr}#terminal-position-plan form label{min-width:0}#terminal-position-plan form button{grid-column:1/-1}#terminal-position-plan #terminal-plan-metrics{margin:10px 0;font-size:11px}
+
+/* Compact, stable chart metadata: no reserved empty indicator block. */
+.terminal-chart-heading{padding:6px 10px;min-height:0;gap:10px;flex-wrap:nowrap;align-items:center;flex-shrink:0}
+.terminal-chart-heading>div:first-child{display:grid;grid-template-columns:max-content minmax(0,1fr);grid-template-rows:18px 16px;column-gap:12px;row-gap:1px;align-items:center;min-width:0}
+.terminal-chart-heading strong{font-size:12px;grid-column:1;grid-row:1;white-space:nowrap}
+.terminal-chart-heading .terminal-muted{margin:0;font-size:9px;line-height:16px;min-height:0}
+.terminal-chart-heading #terminal-ohlc{grid-column:2;grid-row:1;height:16px;min-height:0;max-width:100%}
+.terminal-chart-heading #terminal-no-wick-status{grid-column:1;grid-row:2;white-space:nowrap}
+.terminal-chart-heading #terminal-indicator-values{grid-column:2;grid-row:2;height:16px;max-width:100%;margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.terminal-chart-heading .terminal-quotes{flex:0 0 auto;font-size:10px;gap:10px;align-self:flex-start;padding-top:2px}
+@media(max-width:650px){.terminal-chart-heading{flex-wrap:wrap;gap:3px}.terminal-chart-heading>div:first-child{flex-basis:100%;grid-template-columns:max-content minmax(0,1fr)}.terminal-chart-heading .terminal-quotes{padding:0;margin-left:auto}}

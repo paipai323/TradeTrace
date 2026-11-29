@@ -1,6 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Session = require('../static/practice-session.js');
+test('rewind restores queued entries, open positions and closed trade history',()=>{
+  const s=session([candle(2,100,103,99,102),candle(3,102,111,100,110)]);
+  s.queue('Long',98,110);s.step();s.step();assert.equal(s.trades.length,1);
+  s.previous();assert.equal(s.index,1);assert.equal(s.trades.length,0);assert.equal(s.position.entry,100);
+  s.previous();assert.equal(s.index,0);assert.equal(s.position,null);assert.equal(s.pending.side,'Long');
+  s.previous();assert.equal(s.index,0);
+  s.step();s.exit();assert.equal(s.trades.length,1);s.previous();assert.equal(s.trades.length,0);
+  s.step();s.step();assert.equal(s.trades.length,1);assert.equal(s.trades[0].reason,'Target');
+});
 const candle = (time, open, high, low, close) => ({time, open, high, low, close});
 function session(bars) {
   return new Session({context:[candle(1,100,101,99,100)], candles:bars});

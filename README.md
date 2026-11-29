@@ -30,12 +30,17 @@ temporarily shows the full loaded chart, including later candles, so you can cho
 another starting point. Practice actions pause during selection. **Escape** or
 **Cancel selection** restores the previous replay, viewport and trades.
 The date picker can jump to another past session and loads history automatically.
+Use **Previous** to rewind candles and practice trades together. **Bars per click**
+sets how many candles Previous and Next move (1–100); playback speed stays separate.
+Both directions retain the chart viewport and stop at the replay boundaries.
 Symbol and start changes begin a new
 session, while timeframe changes continue from the revealed clock. Changing a
 session with trades asks before discarding them. Native MT5 intervals are supported.
 
 Choose **Draw Long** or **Draw Short**, click the chart, and drag the existing
-entry, stop and target handles. Choose **Practice entry**, then **Next candle** or
+entry, stop and target handles. Selecting a plan keeps the chart size unchanged.
+Use **right-click → Properties** (or Shift+F10 on the selected drawing) to edit
+numeric levels and lots in a dialog. Choose **Practice entry**, then **Next candle** or
 **Play**. Entries fill at the next candle open; the drawn entry is a planning
 reference, not a limit order. You can cancel an unfilled entry or close an open
 practice trade at the last revealed close. Session results show price movement
@@ -148,10 +153,10 @@ Demo and live accounts support execution. Reviews identify the connected account
   bid (long) or ask (short), excluding commissions, swap and slippage. Stale quotes
   are identified. A plan is not an open position and its estimates are not recorded
   P&L. Without broker calculation data, price distances and risk/reward still work.
-- **Copy SL/TP to order ticket** copies the selected plan's side, levels and lots
-  without submitting an order. The ticket is a market order at the current broker
-  price, not an order at the drawn entry; its existing account-bound review and
-  confirmation remain required. Plans save and remain shared across timeframes.
+- **Copy entry + SL/TP to ticket** copies the plan's side, entry, stop, target and
+  lots into a pending-order draft. Limit or stop is inferred from the entry price.
+  Copying does not submit an order; account-bound review and confirmation remain
+  required. Plans save and remain shared across timeframes.
 - Settings, watchlists, visible time ranges, drawings and alerts autosave to
   browser local storage. **Save layout / Restore layout** keeps an explicit
   symbol, interval, style and indicator preset. These settings are specific to the
@@ -209,8 +214,7 @@ Demo and live accounts support execution. Reviews identify the connected account
   account/ticket-specific review; confirming sends `TRADE_ACTION_REMOVE` once.
   An order that fills before cancellation is rejected as no longer pending;
   inspect open positions. Both placement and cancellation are available on demo and live accounts.
-  When the ticket is in pending mode, copying a chart plan also copies its entry;
-  market mode continues to use current broker pricing.
+  Copying a chart plan switches the ticket to pending mode and includes its entry.
 - **Close** on an open-position row reviews closing its entire volume. The review
   shows the exact ticket, symbol, account, volume and current closing quote; a
   separate **Confirm close entire position** sends the request. Demo and live accounts

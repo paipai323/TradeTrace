@@ -98,6 +98,8 @@
     }
     return result;
   }
+  // Fractional-pip quotes have 3 or 5 decimals; other quotes use one point.
+  function pipSize(digits){return Number('1e-'+([3,5].includes(digits)?digits-1:digits));}
   function positionMetrics(item){
     if(!['long-position','short-position'].includes(item?.type)||!item.a||!item.b||!item.c)return null;
     const direction=item.type==='long-position'?1:-1,entry=item.a.price,target=item.b.price,stop=item.c.price;
@@ -128,6 +130,6 @@
     const rules=model.bias===1?['BOS_UP','MS_DOWN']:model.bias===-1?['BOS_DOWN','MS_UP']:[];
     return {bias:model.bias,count:model.count,events,swings:[...swings.values()],levels:rules.map(rule=>({rule,...model.snapshot(rule)})).filter(item=>item.level&&!item.broken)};
   }
-  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics};
+  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics,pipSize};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalAnalysis=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
