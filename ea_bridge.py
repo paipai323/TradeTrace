@@ -42,7 +42,7 @@ def validate_native(body):
     settings=body.get('settings');ticket=settings.get('ticket') if isinstance(settings,dict) else None
     if not isinstance(ticket,dict) or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Choose an EA order side and type.')
     if settings.get('action') not in ('ALERT','AUTO'):raise ValueError('EA v1 supports alerts or automatic entry. Use Python for review-before-entry.')
-    if settings.get('sizing') in ('AUTO_25','AUTO_1','AUTO_05'):raise ValueError('Use the TradeTrace server executor for 2.5%, 1% or 0.5% ticket sizing. The current MT5 companion supports 2% ticket sizing only.')
+    if settings.get('sizing') in ('AUTO_25','AUTO_1','AUTO_05') or str(settings.get('sizing','')).startswith('PERCENT:'):raise ValueError('Use the TradeTrace server executor for custom, 2.5%, 1% or 0.5% ticket sizing. The current MT5 companion supports 2% ticket sizing only.')
     if settings.get('sizing') not in ('MANUAL','AUTO'):raise ValueError('Invalid EA sizing.')
     if body.get('group_policy','ALL')!='ALL' or body.get('group'):raise ValueError('EA v1 supports independent setups only; clear the linked group.')
     for key in ('timeout','gap'):

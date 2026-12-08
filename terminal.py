@@ -434,7 +434,7 @@ class Terminal:
                 raise ValueError('Condition entries require SL and TP.')
             if body.get('condition_risk_auto'):
                 percent=float(body.get('condition_risk_percent',2))
-                if not math.isfinite(percent) or not .01<=percent<=2.5:raise ValueError('Choose .01–2.5% equity risk.')
+                if not math.isfinite(percent) or not .01<=percent<=100:raise ValueError('Choose .01–100% equity risk.')
                 adverse = price if pending and body.get('condition_min_rr') else price + (1 if side == 'BUY' else -1) * 20 * info.point
                 loss = mt.order_calc_profit(mt.ORDER_TYPE_BUY if side == 'BUY' else mt.ORDER_TYPE_SELL, symbol, volume, adverse, sl)
                 original_budget=float(body.get('condition_risk_budget',account.equity*percent/100))

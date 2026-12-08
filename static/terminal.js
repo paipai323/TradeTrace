@@ -157,7 +157,7 @@
     renderConditionComparison();
     el('condition-stop').disabled=!serverMonitorActive()&&!conditionBusy;
     const fresh=market&&Date.now()/1000-market.quote_time<=30&&market.quote_time<=Date.now()/1000+5;
-    el('preview').disabled=replayMode||!market||!fresh||!!manualExpiryError()||submitting||reviewing||closing||(autoDraftSizing()&&(!ticketEstimate?.auto_volume||ticketEstimate.key!==ticketEstimateKey||!!ticketEstimateError));
+    el('preview').disabled=replayMode||!market||!fresh||!!manualExpiryError()||invalidCustomSizing()||submitting||reviewing||closing||(autoDraftSizing()&&(!ticketEstimate?.auto_volume||ticketEstimate.key!==ticketEstimateKey||!!ticketEstimateError));
     el('alert-add').disabled=replayMode||!market;updateCloseButtons();
   }
   function cancelClose(hide=true){
@@ -344,10 +344,12 @@
       node.style.left=Math.max(0,Math.min(item.left,size.width-node.offsetWidth-4))+'px';
     }
   }
-  function equitySizingPercent(value=el('condition-sizing')?.value){return {AUTO_25:2.5,AUTO:2,AUTO_1:1,AUTO_05:.5}[value]||0;}
+  function equitySizingPercent(value=el('condition-sizing')?.value){if(typeof value==='string'&&value.startsWith('PERCENT:')){const percent=Number(value.slice(8));return Number.isFinite(percent)&&percent>=.01&&percent<=100?percent:0;}return {AUTO_25:2.5,AUTO:2,AUTO_1:1,AUTO_05:.5}[value]||0;}
+  function customSizing(){return el('condition-sizing').value.startsWith('PERCENT:');}
+  function invalidCustomSizing(){return customSizing()&&!equitySizingPercent();}
   function equitySizingLabel(value=el('condition-sizing')?.value){return equitySizingPercent(value)+'% equity';}
-  function restoreSizing(value){return ['AUTO_25','AUTO','AUTO_1','AUTO_05'].includes(value)?value:'MANUAL';}
-  function autoDraftSizing(){return (!el('auto-plan-enabled')?.checked||normalOrderMode())&&equitySizingPercent()>0&&!editingPosition&&!editingOrder;}
+  function restoreSizing(value){if(typeof value==='string'&&value.startsWith('PERCENT:')&&equitySizingPercent(value)){el('sizing-custom-option').value=value;el('custom-risk-percent').value=equitySizingPercent(value);return value;}return ['AUTO_25','AUTO','AUTO_1','AUTO_05'].includes(value)?value:'MANUAL';}
+  function autoDraftSizing(){return (!el('auto-plan-enabled')?.checked||normalOrderMode())&&(equitySizingPercent()>0||customSizing())&&!editingPosition&&!editingOrder;}
   function draftEstimateBody(){
     if(!market||ticketDraftHidden||!el('show-ticket').checked)return null;
     const body={symbol:el('symbol').value,side:el('side').value,entry:entryReference(),volume:Number(el('volume').value),sl:Number(el('sl').value),tp:Number(el('tp').value)};
@@ -1278,7 +1280,12 @@
   el('condition-add').onclick=()=>{restoreConditions();conditionHistoryTransaction('Add condition',()=>{const row=conditionRow();seedConditionLevel(row);});};
   for(const name of ['sizing','timeout','gap'])el('condition-'+name).addEventListener('change',saveConditions);
   for(const name of ['timeout','gap'])el('condition-'+name).addEventListener('input',renderConditionValidation);
-  el('condition-sizing').addEventListener('change',()=>{ticketEstimateVersion++;ticketEstimatePending=false;clearTimeout(ticketEstimateTimer);ticketEstimate=null;ticketEstimateKey='';ticketEstimateAt=0;invalidate();syncDraftLines();});
+  el('condition-sizing').addEventListener('change',()=>{syncCustomSizing();ticketEstimateVersion++;ticketEstimatePending=false;clearTimeout(ticketEstimateTimer);ticketEstimate=null;ticketEstimateKey='';ticketEstimateAt=0;invalidate();syncDraftLines();});
+  function syncCustomSizing(){const input=el('custom-risk-percent');el('custom-risk-field').hidden=!customSizing()||el('condition-sizing').disabled;input.setCustomValidity(invalidCustomSizing()?'Enter an equity percentage from 0.01 to 100.':'');}
+  el('custom-risk-percent').addEventListener('input',()=>{
+    const raw=el('custom-risk-percent').value,option=el('sizing-custom-option');option.value='PERCENT:'+raw;el('condition-sizing').value=option.value;
+    syncCustomSizing();if(!invalidCustomSizing())saveConditions();ticketEstimateVersion++;ticketEstimatePending=false;ticketEstimate=null;ticketEstimateKey='';clearTimeout(ticketEstimateTimer);invalidate();syncDraftLines();
+  });
   el('condition-action').onchange=()=>{syncConditionStartLabel();renderConditionComparison();};
   el('conditions-panel').addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.tagName==='INPUT')event.preventDefault();});
   const monitorEstimates=new Map(),monitorEstimateOpen=new Set();let monitorEstimateBusy='';
@@ -2031,6 +2038,7 @@
     const setupSizing=plan.enabled&&!normalOrderMode();
     el('condition-sizing').disabled=setupSizing;if(setupSizing)el('condition-sizing').value='MANUAL';
     el('condition-sizing').querySelector('[value=MANUAL]').textContent=setupSizing?'Automatic plan controls lots':'Manual lots';
+    syncCustomSizing();
     el('auto-plan-status').textContent=plan.enabled?autoPlanErrors(plan).join(' ')||'Enabled for condition entries. Use Prepare order for review to inspect calculated prices and risk.':'Off — condition entries use the Order ticket.';
   }
   function autoPlanSummary(calc){return `Automatic plan · equity budget ${calc.budget.toFixed(2)} ${calc.currency} · modeled loss ${calc.modeled_loss.toFixed(2)} · modeled reward ${calc.modeled_reward.toFixed(2)} · ${calc.rr}R price distance. ${calc.stop_basis==='SIGNAL'?'Stop beyond swing and signal candle. ':''}${calc.hold_breakout?'Breakout must hold at submission. ':''}Modeled entry ${calc.modeled_entry}. ${calc.expires_at?'Broker expiry '+new Date(calc.expires_at*1000).toISOString():''} Costs and actual slippage are excluded.`;}
@@ -2325,6 +2333,7 @@
   setInterval(()=>{if(chartReviewId)renderChartReview();},2000);
   async function openMonitoredSetup(id,showBuilder=true){
     let run=serverMonitors.find(r=>r.id===id);if(!run||run.scope!==scope||conditionBusy||submitting||reviewing||closing)return;
+    if(showBuilder&&sidebarTab!=='setups')selectSidebarTab('setups');
     hideMonitorWorkspace();conditionBusy=true;updateTicket();
     try{
       if(el('symbol').value!==run.symbol){el('symbol').value=run.symbol;selectionChanged();const until=Date.now()+10000;while(!market&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,100));if(!market)throw Error('Chart is still loading. Try opening the setup again.');}
@@ -2334,7 +2343,8 @@
       const settings=run.settings,ticket=settings.ticket;conditionHistorySuspended=true;el('condition-list').replaceChildren();
       for(const row of run.rows)conditionRow(row);
       draftTemplateSource=settings.template||null;el('executor').value=settings.executor==='EA'?'EA':'PYTHON';renderEAControls();setAutoPlan(settings.autoPlan);setEntryQuality(settings.entryQuality);setInvalidation(settings.invalidation);setMonitorSettings({name:run.name,group:run.group,group_policy:run.group_policy});
-      for(const name of ['sizing','timeout','gap','action'])el('condition-'+name).value=settings[name];syncConditionStartLabel();
+      el('condition-sizing').value=restoreSizing(settings.sizing);syncCustomSizing();
+      for(const name of ['timeout','gap','action'])el('condition-'+name).value=settings[name];syncConditionStartLabel();
       for(const name of ['side','order-kind','order-price','volume','sl','tp'])el(name).value=ticket[name]??'';
       conditionHistorySuspended=false;resetConditionUndo();saveConditions();updateOrderHint();syncDraftLines();selectSetupTab('conditions');
       receiveServerConditions({run,runs:serverMonitors});

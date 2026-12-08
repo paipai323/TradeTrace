@@ -151,4 +151,9 @@ class Sequence:
 
 
 def equity_risk_percent(sizing):
+    if not isinstance(sizing,str):return 0
+    if sizing.startswith("PERCENT:"):
+        try:value=float(sizing[8:])
+        except ValueError:return 0
+        return value if math.isfinite(value) and .01<=value<=100 else 0
     return {"AUTO_25":2.5,"AUTO":2,"AUTO_1":1,"AUTO_05":.5}.get(sizing,0)

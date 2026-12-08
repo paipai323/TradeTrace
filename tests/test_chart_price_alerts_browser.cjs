@@ -5,10 +5,10 @@ async function run(){
  try{
   await new Promise((resolve,reject)=>{server.stdout.on('data',c=>{if(c.toString().includes(url))resolve();});server.on('error',reject);setTimeout(()=>reject(Error('Fixture timeout')),15000).unref();});
   browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',args:['--disable-gpu']});
-  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],writes=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(/preview|submit|\/start$/.test(new URL(r.url()).pathname))writes.push(r.url());});
+  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],writes=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack||e.message);});page.on('request',r=>{if(/preview|submit|\/start$/.test(new URL(r.url()).pathname))writes.push(r.url());});
   await page.route('**/terminal.js',route=>{const source=fs.readFileSync(path.join(root,'static/terminal.js'),'utf8');return route.fulfill({contentType:'text/javascript',body:source.replace('    const line=(name,color','    window.__alertTest={chart,main,hits:()=>[...priceAlertHits],check:()=>checkAlerts(),alerts:()=>state.alerts,setQuotes:q=>{quotes=q;}};\n    const line=(name,color')});});
   await page.route('**/api/terminal/quotes',route=>route.fulfill({json:{account:'123',server:'Test-Demo',quotes:{EURUSD:{bid:1.103,ask:1.1031,time:0}}}}));
-  await page.goto(url);await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
+  await page.goto(url);await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'),null,{timeout:5000}).catch(async error=>{console.error('Terminal status:',await page.locator('#terminal-status').textContent());throw error;});
   await page.evaluate(()=>{for(const [field,value] of [['sl','1.1028'],['tp','1.1032']]){const input=document.querySelector('#terminal-'+field);input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));}});
   await page.waitForFunction(()=>[...document.querySelectorAll('[data-ticket-grip="sl"], [data-ticket-grip="tp"]')].length===2&&[...document.querySelectorAll('[data-ticket-grip="sl"], [data-ticket-grip="tp"]')].every(n=>/\d+\.\d pips/.test(n.textContent)));
   assert.match(await page.locator('[data-ticket-grip="sl"]').textContent(), /3\.0 pips/);
@@ -36,6 +36,12 @@ async function run(){
   assert.equal(await page.locator('#terminal-condition-sizing').isEnabled(),true,'Setup automatic plan cannot disable normal order sizing');
   await page.locator('#terminal-condition-sizing').selectOption('AUTO_05');assert.equal(await page.locator('#terminal-condition-sizing').inputValue(),'AUTO_05');
   await page.locator('#terminal-condition-sizing').selectOption('AUTO_25',{timeout:3000});assert.equal(await page.locator('#terminal-volume').isDisabled(),true,'Percentage sizing calculates lots');
+  await page.locator('#terminal-condition-sizing').selectOption({label:'Custom % of equity'},{timeout:3000});await page.locator('#terminal-custom-risk-percent').fill('1.75');
+  assert.equal(await page.locator('#terminal-condition-sizing').inputValue(),'PERCENT:1.75');assert.equal(await page.locator('#terminal-volume').isDisabled(),true);
+  await page.locator('#terminal-custom-risk-percent').fill('');assert.equal(await page.locator('#terminal-preview').isDisabled(),true,'Invalid custom percentage cannot fall back to a manual lot order');await page.locator('#terminal-custom-risk-percent').fill('3.25');
+  await page.screenshot({path:path.join(root,'work/custom-equity-percent.png')});
+  await page.reload();await page.locator('#nav-terminal').click();await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
+  assert.equal(await page.locator('#terminal-condition-sizing').inputValue(),'PERCENT:3.25','Custom percentage survives reload');assert.equal(await page.locator('#terminal-custom-risk-percent').inputValue(),'3.25');
   await page.locator('#terminal-condition-sizing').selectOption({label:'Manual lots'});assert.equal(await page.locator('#terminal-volume').isEnabled(),true,'Manual sizing lets you enter lots');
   await page.locator('[data-ticket-mode="MARKET"]').click();await page.locator('#terminal-volume').fill('0.01');await page.locator('#terminal-sl').fill('1.1028');await page.locator('#terminal-tp').fill('1.1032');
   await page.locator('#terminal-preview').click();await page.locator('#terminal-submit').waitFor({state:'visible'});
