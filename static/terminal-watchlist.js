@@ -1,6 +1,7 @@
-/* Account-local watchlist groups and flags. The flat symbol list stays compatible. */
+/* Global watchlist groups and flags. The flat symbol list stays compatible. */
 ((root)=>{
   'use strict';
+  const MAX_SYMBOLS=200,MAX_GROUPS=200;
   const colors={red:'#ed6a79',orange:'#efa85e',yellow:'#e6ca66',green:'#70cda8',blue:'#78a7ff',purple:'#b596ed'};
   function recentAlerts(events,connection,now=Date.now()){
     if(!connection?.account||!connection?.server)return [];
@@ -11,19 +12,47 @@
   function alertAge(at,now=Date.now()){const minutes=Math.max(0,Math.floor((now-at)/60000));return minutes<1?'just now':minutes<60?minutes+'m ago':Math.floor(minutes/60)+'h ago';}
   const record=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
   function normalize(state){
-    state.watch=[...new Set((Array.isArray(state.watch)?state.watch:[]).filter(s=>typeof s==='string'&&s.length>0&&s.length<=128))].slice(0,20);
+    state.watch=[...new Set((Array.isArray(state.watch)?state.watch:[]).filter(s=>typeof s==='string'&&s.length>0&&s.length<=128))].slice(0,MAX_SYMBOLS);
     const ids=new Set(),names=new Set();
     state.watchGroups=(Array.isArray(state.watchGroups)?state.watchGroups:[]).flatMap(value=>{
       const g=record(value),name=typeof g.name==='string'?g.name.trim().slice(0,40):'';
       if(typeof g.id!=='string'||!g.id||g.id.length>80||ids.has(g.id)||!name||names.has(name.toLowerCase()))return [];
       ids.add(g.id);names.add(name.toLowerCase());return [{id:g.id,name,collapsed:g.collapsed===true}];
-    }).slice(0,20);
+    }).slice(0,MAX_GROUPS);
     const valid=new Set(state.watchGroups.map(g=>g.id)),membership=record(state.watchGroupBySymbol),flags=record(state.watchFlags);
     state.watchGroupBySymbol=Object.assign(Object.create(null),Object.fromEntries(state.watch.filter(s=>Object.hasOwn(membership,s)&&valid.has(membership[s])).map(s=>[s,membership[s]])));
     state.watchFlags=Object.assign(Object.create(null),Object.fromEntries(state.watch.filter(s=>Object.hasOwn(flags,s)&&Object.hasOwn(colors,flags[s])).map(s=>[s,flags[s]])));
     state.watchUngroupedCollapsed=state.watchUngroupedCollapsed===true;return state;
   }
   const group=(state,id)=>state.watchGroups.find(g=>g.id===id);
+  function snapshot(source){
+    const state=normalize(structuredClone(source));
+    return Object.fromEntries(['watch','watchGroups','watchGroupBySymbol','watchFlags','watchUngroupedCollapsed'].map(key=>[key,state[key]]));
+  }
+  function shareAccounts(workspaces,shared){
+    if(shared&&typeof shared==='object'&&!Array.isArray(shared))return snapshot(shared);
+    const result=normalize({watch:[]}),names=new Map(),ids=new Set();
+    for(const workspace of Object.values(workspaces||{})){
+      const source=snapshot(workspace||{}),membership=new Map();
+      for(const g of source.watchGroups){
+        let target=names.get(g.name.toLowerCase());
+        if(!target){let id=g.id,suffix=1;while(ids.has(id))id='shared-'+suffix++;target={...g,id};ids.add(id);names.set(g.name.toLowerCase(),target);result.watchGroups.push(target);}
+        membership.set(g.id,target.id);
+      }
+      for(const symbol of source.watch){
+        if(!result.watch.includes(symbol))result.watch.push(symbol);
+        if(!Object.hasOwn(result.watchGroupBySymbol,symbol)&&Object.hasOwn(source.watchGroupBySymbol,symbol))result.watchGroupBySymbol[symbol]=membership.get(source.watchGroupBySymbol[symbol]);
+        if(!Object.hasOwn(result.watchFlags,symbol)&&source.watchFlags[symbol])result.watchFlags[symbol]=source.watchFlags[symbol];
+      }
+    }
+    return snapshot(result);
+  }
+  function exportWatchlist(source,id=null){
+    const state=normalize(structuredClone(source));
+    if(id!==null&&!group(state,id))throw Error('Group is unavailable.');
+    const symbols=membership=>state.watch.filter(symbol=>(state.watchGroupBySymbol[symbol]||'')===membership).map(symbol=>({symbol,flag:state.watchFlags[symbol]||null}));
+    return {format:'tradetrace-watchlist',version:1,groups:state.watchGroups.filter(g=>id===null||g.id===id).map(g=>({name:g.name,symbols:symbols(g.id)})),ungrouped:id===null?symbols(''):[]};
+  }
   function groupName(state,name,id=''){
     const value=typeof name==='string'?name.trim():'';
     if(!value||value.length>40)throw Error('Use a group name between 1 and 40 characters.');
@@ -32,7 +61,7 @@
   }
   function addGroup(state,name,id=root.crypto.randomUUID()){
     const value=groupName(state,name);
-    if(state.watchGroups.length>=20)throw Error('Watchlist supports up to 20 groups.');
+    if(state.watchGroups.length>=MAX_GROUPS)throw Error('Watchlist supports up to '+MAX_GROUPS+' groups.');
     if(!id||group(state,id))throw Error('Choose a unique group.');
     state.watchGroups.push({id,name:value,collapsed:false});return id;
   }
@@ -73,7 +102,8 @@
     constructor(host,{getState,onChange,onSelect}){
       this.host=host;this.getState=getState;this.onChange=onChange;this.onSelect=onSelect;this.rows=new Map();this.groups=new Map();this.signature='';this.context=null;this.dragging=null;
       this.add=button('＋ Group','Add watchlist group',()=>this.editGroup(null),'terminal-watch-add-group');this.add.dataset.watchAddGroup='';this.add.disabled=true;
-      const tools=node('div','','terminal-watch-tools');tools.append(this.add);
+      this.exportButton=button('Export','Export watchlist groups',()=>this.download(),'terminal-watch-export');this.exportButton.disabled=true;
+      const tools=node('div','','terminal-watch-tools');tools.append(this.exportButton,this.add);
       this.editor=node('form','','terminal-watch-editor');this.editor.hidden=true;
       this.input=node('input');this.input.maxLength=40;this.input.required=true;this.input.setAttribute('aria-label','Group name');this.input.placeholder='Group name';
       const save=node('button','Save group');save.type='submit';
@@ -94,6 +124,14 @@
       host.addEventListener('scroll',()=>this.closeMenu(),{passive:true});
     }
     state(){return normalize(this.getState());}
+    download(id=null){
+      try{
+        const state=this.state(),data=exportWatchlist(state,id),name=id===null?'watchlist':group(state,id).name;
+        const blob=new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');
+        link.href=url;link.download='tradetrace-'+name.replace(/[^a-z0-9_-]+/gi,'-').replace(/^-+|-+$/g,'').slice(0,60)+'.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        this.message.textContent=id===null?'Watchlist groups exported.':'Group exported.';this.message.hidden=false;
+      }catch(error){this.message.textContent=error.message;this.message.hidden=false;}
+    }
     commit(action){
       try{action(this.state());this.message.hidden=true;this.onChange();this.render(this.context);return true;}
       catch(error){this.message.textContent=error.message;this.message.hidden=false;return false;}
@@ -141,6 +179,7 @@
       if(!this.openMenu(opener,'group:'+id))return;
       const s=this.state(),index=s.watchGroups.findIndex(g=>g.id===id);this.menu.append(node('strong',group(s,id).name));
       this.item('Rename group',()=>this.editGroup(id));
+      this.item('Export group',()=>this.download(id));
       this.item('Clear flags',()=>{
         this.commit(s=>{for(const symbol of s.watch)if(s.watchGroupBySymbol[symbol]===id)setFlag(s,symbol,'');});
         this.groups.get(id)?.menu?.focus({preventScroll:true});
@@ -167,7 +206,7 @@
     render(context){
       if(!context)return;const s=this.state();
       if(this.context?.scope!==context.scope){this.closeMenu();this.editor.hidden=true;this.message.hidden=true;this.signature='';this.finishDrag();}
-      this.context=context;this.add.disabled=context.scope==='offline';
+      this.context=context;this.add.disabled=context.scope==='offline';this.exportButton.disabled=context.scope==='offline';
       const signature=JSON.stringify([context.scope,s.watch,s.watchGroups,s.watchGroupBySymbol,s.watchUngroupedCollapsed]);
       if(signature!==this.signature){
         this.signature=signature;const scroll=this.host.scrollTop,active=document.activeElement;
@@ -198,6 +237,7 @@
       for(const [symbol,item] of this.rows){
         const flag=s.watchFlags[symbol]||'',quote=context.quotes[symbol];
         item.row.classList.toggle('active',symbol===context.selected);item.select.setAttribute('aria-current',String(symbol===context.selected));
+        item.select.disabled=Array.isArray(context.symbols)&&!context.symbols.includes(symbol);item.select.title=item.select.disabled?'Unavailable on this account’s broker; kept in your global watchlist.':'Open '+symbol;
         item.flag.dataset.flag=flag;item.flag.textContent=flag?'⚑':'⚐';item.flag.style.color=colors[flag]||'';item.flag.title=flag?symbol+' · '+flag+' flag':'Flag '+symbol;item.flag.setAttribute('aria-label','Flag '+symbol+': '+(flag||'no flag'));
         item.price.textContent=!context.replay&&Number.isFinite(quote?.bid)?Number(quote.bid).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:8}):'—';
         const recent=!context.replay&&context.recentAlerts?.find(e=>e.symbol===symbol);
@@ -206,6 +246,6 @@
       }
     }
   }
-  const api={colors,recentAlerts,alertAge,normalize,addGroup,renameGroup,deleteGroup,moveGroup,toggleGroup,moveSymbol,shiftSymbol,setFlag,removeSymbol,mount:(host,options)=>new Watchlist(host,options)};
+  const api={MAX_SYMBOLS,MAX_GROUPS,colors,recentAlerts,alertAge,normalize,snapshot,shareAccounts,exportWatchlist,addGroup,renameGroup,deleteGroup,moveGroup,toggleGroup,moveSymbol,shiftSymbol,setFlag,removeSymbol,mount:(host,options)=>new Watchlist(host,options)};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalWatchlist=api;
 })(globalThis);

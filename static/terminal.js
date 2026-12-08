@@ -15,6 +15,9 @@
   el('practice').onclick=()=>replayMode?leaveReplay():enterReplay();
   const storageKey='tradetrace.terminal.v2';
   let saved={};try{saved=JSON.parse(localStorage.getItem(storageKey)||'{}');if(!saved||typeof saved!=='object'||Array.isArray(saved))saved={};}catch(_){saved={};}
+  const sharedDrawings=A.shareDrawingAccounts(saved.workspaces,saved.sharedDrawings);
+  const sharedWatchlist=W.shareAccounts(saved.workspaces,saved.sharedWatchlist);
+  let sharedWatchlistInitialized=!!saved.sharedWatchlist||Object.values(saved.workspaces||{}).some(workspace=>Array.isArray(workspace?.watch));
   const sessionChoices=[['sydney','Sydney'],['tokyo','Tokyo'],['london','London'],['new-york','New York']];
   const sessionControls=['sessions',...sessionChoices.map(([id])=>'session-'+id)];
   const indicators=['sma','ema','bb','rsi','macd','volume-indicator','no-wick',...sessionControls];
@@ -22,7 +25,7 @@
   let chart, main, overlays={}, primitive, priceLines=[], market=null, bars=[], symbols=[], quotes={}, scope='offline';
   let nextAutoConnect=0,autoReconnectBlocked=false;
   let loading=false, connecting=false, running=false, revision=0, ticketRevision=0, preview=null, submitting=false, reviewing=false, tool='cursor', pending=null, lastChartKey='', expiryTimer;
-  let state={watch:[],drawings:{},alerts:[],views:{}};
+  let state={...sharedWatchlist,drawings:sharedDrawings,alerts:[],views:{}};
   let chartReviewId='',chartReviewLines=[],chartReviewLineKey='',chartReviewFit=false,chartReviewOpening=false;
   let eaState=null;
   let draftTemplateSource=null;
@@ -62,13 +65,15 @@
   }
   let planEstimate=null,planEstimateKey='',planEstimateContext='',planEstimateRevision=0,planEstimateTimer,planEstimatePending=false,planEstimateAt=0;
   const workspaceKey=()=>JSON.stringify([scope,el('symbol').value,el('timeframe').value,...(replayMode?['replay',replayEpoch]:[])]);
-  const drawingKey=()=>JSON.stringify([scope,el('symbol').value,...(replayMode?['replay',replayEpoch]:[])]);
+  const drawingKey=()=>JSON.stringify([replayMode?scope:'shared',el('symbol').value,...(replayMode?['replay',replayEpoch]:[])]);
   const status=message=>{el('status').textContent=message;};
   const text=(tag,value,className)=>{const node=document.createElement(tag);node.textContent=value;if(className)node.className=className;return node;};
   const safeList=value=>Array.isArray(value)?value:[];
   function persist(){
     const durable={...state,drawings:Object.fromEntries(Object.entries(state.drawings).filter(([key])=>!key.includes('"replay"'))),views:Object.fromEntries(Object.entries(state.views).filter(([key])=>!key.includes('"replay"')))};
     saved.settings=layout();saved.workspaces={...(saved.workspaces||{}),[scope]:durable};
+    saved.sharedDrawings=durable.drawings;
+    Object.assign(sharedWatchlist,W.snapshot(state));saved.sharedWatchlist=W.snapshot(state);
     try{localStorage.setItem(storageKey,JSON.stringify(saved));el('save-state').textContent='Saved locally';}
     catch(_){el('save-state').textContent='Storage full or unavailable — changes are temporary';}
   }
@@ -887,9 +892,9 @@
     renderWatchlist();
   });
   const watchlist=W.mount(el('watchlist'),{getState:()=>state,onChange:persist,onSelect:chooseSymbol});
-  function renderWatchlist(){const recentAlerts=currentNoWickAlerts();renderRecentNoWick(recentAlerts);watchlist.render({scope,selected:el('symbol').value,quotes,replay:replayMode,recentAlerts});}
-  el('search').oninput=()=>{const query=el('search').value.trim().toLowerCase();el('search-results').hidden=!query;el('search-results').replaceChildren(...symbols.filter(s=>s.toLowerCase().includes(query)).slice(0,25).map(symbol=>{const button=text('button',symbol);button.type='button';button.onclick=()=>{if(!state.watch.includes(symbol)&&state.watch.length<20)state.watch.push(symbol);chooseSymbol(symbol);};return button;}));};
-  el('pin').onclick=()=>{const symbol=el('symbol').value;if(!symbol)return;if(!state.watch.includes(symbol)){if(state.watch.length>=20){status('Watchlist supports up to 20 markets. Remove one to add another.');return;}state.watch.push(symbol);persist();renderWatchlist();}};
+  function renderWatchlist(){const recentAlerts=currentNoWickAlerts();renderRecentNoWick(recentAlerts);watchlist.render({scope,selected:el('symbol').value,quotes,symbols,replay:replayMode,recentAlerts});}
+  el('search').oninput=()=>{const query=el('search').value.trim().toLowerCase();el('search-results').hidden=!query;el('search-results').replaceChildren(...symbols.filter(s=>s.toLowerCase().includes(query)).slice(0,25).map(symbol=>{const button=text('button',symbol);button.type='button';button.onclick=()=>{if(!state.watch.includes(symbol)&&state.watch.length<W.MAX_SYMBOLS)state.watch.push(symbol);chooseSymbol(symbol);};return button;}));};
+  el('pin').onclick=()=>{const symbol=el('symbol').value;if(!symbol)return;if(!state.watch.includes(symbol)){if(state.watch.length>=W.MAX_SYMBOLS){status('Watchlist supports up to 200 markets. Remove one to add another.');return;}state.watch.push(symbol);persist();renderWatchlist();}};
   function cancelPriceAlert(id){if(replayMode)return;state.alerts=state.alerts.filter(a=>a.id!==id);persist();renderAlerts();}
   function addPriceAlert(price,direction=null){
     if(replayMode||!market||!Number.isFinite(price)||price<=0)return;
@@ -906,10 +911,10 @@
       if(auto&&window.mt5Startup)await window.mt5Startup;
       status('Connecting to your running MT5 terminal…');const session=await call('session');if(!session.connected){const account=await call('connect',{path:document.getElementById('path').value||document.getElementById('terminals').value});if(typeof showAccount==='function')showAccount(account);}
       const data=await call('terminal/symbols');const nextScope=JSON.stringify([data.server,data.account]);
-      if(scope!==nextScope){invalidate();scope=nextScope;renderEquity();const source=saved.workspaces?.[scope]||{};state={watch:safeList(source.watch).filter(s=>typeof s==='string').slice(0,20),drawings:source.drawings&&typeof source.drawings==='object'?source.drawings:{},alerts:safeList(source.alerts).filter(a=>a&&typeof a.symbol==='string'&&Number.isFinite(a.price)).slice(0,20),views:source.views&&typeof source.views==='object'?source.views:{}};state.watchGroups=source.watchGroups;state.watchGroupBySymbol=source.watchGroupBySymbol;state.watchFlags=source.watchFlags;state.watchUngroupedCollapsed=source.watchUngroupedCollapsed;W.normalize(state);state.drawings=A.shareDrawingTimeframes(state.drawings,scope);quotes={};}
+      if(scope!==nextScope){invalidate();scope=nextScope;renderEquity();const source=saved.workspaces?.[scope]||{};state={...W.snapshot(sharedWatchlist),drawings:sharedDrawings,alerts:safeList(source.alerts).filter(a=>a&&typeof a.symbol==='string'&&Number.isFinite(a.price)).slice(0,20),views:source.views&&typeof source.views==='object'?source.views:{}};W.normalize(state);quotes={};}
       symbols=data.symbols;el('symbol').replaceChildren(...symbols.map(name=>new Option(name,name)));el('symbol').disabled=!symbols.length;
       if(!symbols.length)throw Error('Your broker returned no symbols. Check MT5 connection.');
-      if(!state.watch.length)state.watch=(data.visible?.length?data.visible:symbols).slice(0,6);state.watch=state.watch.filter(s=>symbols.includes(s));
+      if(!sharedWatchlistInitialized){state.watch=(data.visible?.length?data.visible:symbols).slice(0,6);sharedWatchlistInitialized=true;}
       applyLayout(saved.settings);if(!el('symbol').value)el('symbol').value=state.watch[0]||symbols[0];
       renderWatchlist();renderAlerts();running=true;selectionChanged();
     }catch(error){el('feed').textContent='Waiting for MT5';status(error.message+(auto?' · Will retry automatically.':''));}finally{connecting=false;el('start').disabled=false;el('start').textContent=running?'Reconnect MT5':'Connect & load markets';}
@@ -958,8 +963,8 @@
       if(tradeTab==='closed'&&(closedScope!==scope||Date.now()-closedAt>15000))loadClosed();
       updateTicket();renderMarket();status(next.protection_warning||(stale?'Market is quiet or closed. Showing the latest available broker candles.':`${symbol} · ${bars.length} broker candles · ${next.interval_note||'Drawings and layouts save locally'}`));
       await checkConditions(next,version);
-      const quoteSymbols=[...new Set([...state.watch,...state.alerts.filter(a=>!a.fired).map(a=>a.symbol)])];
-      if(quoteSymbols.length){try{const result=await call('terminal/quotes',{symbols:quoteSymbols});if(version===revision){if(JSON.stringify([result.server,result.account])!==scope)throw Error('Account changed. Reconnect MT5.');quotes=result.quotes;renderWatchlist();checkAlerts();}}catch(error){if(version===revision)status('Chart loaded; watchlist quotes unavailable: '+error.message);}}
+      const quoteSymbols=[...new Set([...state.watch,...state.alerts.filter(a=>!a.fired).map(a=>a.symbol)])].filter(symbol=>symbols.includes(symbol));
+      if(quoteSymbols.length){try{const batches=[];for(let i=0;i<quoteSymbols.length;i+=40)batches.push(quoteSymbols.slice(i,i+40));const results=await Promise.all(batches.map(symbols=>call('terminal/quotes',{symbols})));if(version===revision){if(results.some(result=>JSON.stringify([result.server,result.account])!==scope))throw Error('Account changed. Reconnect MT5.');quotes=Object.assign({},...results.map(result=>result.quotes));renderWatchlist();checkAlerts();}}catch(error){if(version===revision)status('Chart loaded; watchlist quotes unavailable: '+error.message);}}
     }catch(error){if(version===revision){el('feed').textContent='Disconnected';el('feed').classList.remove('online');status(error.message);detachConditions('Stopped: market connection lost.');running=false;nextAutoConnect=Date.now()+10000;market=null;renderEquity();invalidate();}}
     finally{loading=false;if(version!==revision)refresh();}
   }

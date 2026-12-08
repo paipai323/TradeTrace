@@ -98,6 +98,19 @@
     }
     return result;
   }
+  function shareDrawingAccounts(workspaces,shared){
+    // Once migrated, the shared map is authoritative, including deletions.
+    if(shared&&typeof shared==='object'&&!Array.isArray(shared))return structuredClone(shared);
+    const result={},seen=new Map();
+    for(const [scope,workspace] of Object.entries(workspaces||{}))for(const [key,items] of Object.entries(workspace?.drawings||{})){
+      let parts;try{parts=JSON.parse(key);}catch(_){continue;}
+      if(!Array.isArray(parts)||![2,3].includes(parts.length)||parts[0]!==scope||typeof parts[1]!=='string'||parts.includes('replay')||!Array.isArray(items))continue;
+      const target=JSON.stringify(['shared',parts[1]]);
+      if(!result[target]){result[target]=[];seen.set(target,new Set());}
+      for(const item of items){const fingerprint=JSON.stringify(item);if(seen.get(target).has(fingerprint))continue;seen.get(target).add(fingerprint);result[target].push(structuredClone(item));}
+    }
+    return result;
+  }
   // Fractional-pip quotes have 3 or 5 decimals; other quotes use one point.
   function pipSize(digits){return Number('1e-'+([3,5].includes(digits)?digits-1:digits));}
   function positionMetrics(item){
@@ -130,6 +143,6 @@
     const rules=model.bias===1?['BOS_UP','MS_DOWN']:model.bias===-1?['BOS_DOWN','MS_UP']:[];
     return {bias:model.bias,count:model.count,events,swings:[...swings.values()],levels:rules.map(rule=>({rule,...model.snapshot(rule)})).filter(item=>item.level&&!item.broken)};
   }
-  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,positionMetrics,pipSize};
+  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,shareDrawingAccounts,positionMetrics,pipSize};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalAnalysis=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

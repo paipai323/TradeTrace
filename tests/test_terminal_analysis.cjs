@@ -1,5 +1,13 @@
 const assert=require('node:assert/strict');
 const A=require('../static/terminal-analysis.js');
+{
+ const line={type:'level',a:{time:100,price:1.1}},zone={type:'rectangle',a:{time:100,price:1.1},b:{time:200,price:1.2},text:'Shared zone'};
+ const workspaces={first:{drawings:{[JSON.stringify(['first','EURUSD','M5'])]:[line]}},second:{drawings:{[JSON.stringify(['second','EURUSD'])]:[line,zone],[JSON.stringify(['second','GBPUSD'])]:[line],[JSON.stringify(['second','EURUSD','replay',1])]:[zone]}}};
+ const before=JSON.stringify(workspaces),shared=A.shareDrawingAccounts(workspaces);
+ assert.deepEqual(shared[JSON.stringify(['shared','EURUSD'])],[line,zone]);assert.deepEqual(shared[JSON.stringify(['shared','GBPUSD'])],[line]);assert.equal(JSON.stringify(workspaces),before);
+ assert.deepEqual(A.shareDrawingAccounts(workspaces,{}),{},'Deleted shared drawings never migrate back from legacy account copies');
+ assert.deepEqual(A.shareDrawingAccounts(workspaces,shared),shared,'Migration is idempotent');
+}
 assert.equal(A.pipSize(5),.0001);assert.equal(A.pipSize(4),.0001);
 assert.equal(A.pipSize(3),.01);assert.equal(A.pipSize(2),.01);
 const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,`${actual} != ${expected}`);

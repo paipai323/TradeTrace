@@ -17,9 +17,7 @@ heading to collapse or expand it.
 
 Click the flag beside a symbol to choose a color or clear its mark. Each symbol
 belongs to one group; its flag stays with it when moved. Groups, order, collapse
-state and flags save locally for the connected MT5 account. Quote updates keep
-open menus, keyboard focus and watchlist scroll in place. Existing watchlist limits
-and alert imports are unchanged.
+state and flags save locally and are shared across MT5 accounts in this browser. Existing account watchlists are merged once; exact duplicate symbols and matching group names are combined. Up to 200 symbols and groups are supported. Unavailable broker symbols stay listed but cannot be opened on that account. Quote updates keep open menus, keyboard focus and watchlist scroll in place.
 
 ## Recent No Wick alerts
 
@@ -170,7 +168,7 @@ Demo and live accounts support execution. Reviews identify the connected account
 - **Copy entry + SL/TP to ticket** copies the plan's side, entry, stop, target and
   lots into a pending-order draft. Limit or stop is inferred from the entry price.
   Copying does not submit an order; account-bound review and confirmation remain
-  required. Plans save and remain shared across timeframes.
+  required. Plans save and remain shared across timeframes and accounts for the exact same broker symbol. Existing account drawings are merged once, with identical duplicates removed. Watchlists are shared across accounts too. Alerts and broker trading actions remain account-specific; replay drawings remain temporary.
 - Settings, watchlists, visible time ranges, drawings and alerts autosave to
   browser local storage. **Save layout / Restore layout** keeps an explicit
   symbol, interval, style and indicator preset. These settings are specific to the

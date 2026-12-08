@@ -26,6 +26,9 @@ async function run(){
     await action('EURUSD','Move to Forex');await action('GBPUSD','Move to Forex');
     await page.getByRole('button',{name:/^Flag EURUSD:/}).click();await page.getByRole('menuitem',{name:'Red flag',exact:true}).click();
     assert.equal((await read()).watchFlags.EURUSD,'red');
+    const allDownload=page.waitForEvent('download');await page.getByRole('button',{name:'Export watchlist groups',exact:true}).click();const allFile=await allDownload;
+    const exported=JSON.parse(fs.readFileSync(await allFile.path(),'utf8'));assert.equal(exported.format,'tradetrace-watchlist');assert.deepEqual(exported.groups.map(g=>g.name),['Forex','Focus']);assert.deepEqual(exported.groups[0].symbols,[{symbol:'EURUSD',flag:'red'},{symbol:'GBPUSD',flag:null}]);
+    await page.getByRole('button',{name:'Actions for group Forex',exact:true}).click();const groupDownload=page.waitForEvent('download');await page.getByRole('menuitem',{name:'Export group',exact:true}).click();const groupFile=await groupDownload;const exportedGroup=JSON.parse(fs.readFileSync(await groupFile.path(),'utf8'));assert.deepEqual(exportedGroup.groups,[exported.groups[0]]);assert.equal(groupFile.suggestedFilename(),'tradetrace-Forex.json');
     assert.match(await page.locator('[data-watch-flag="EURUSD"]').getAttribute('aria-label'),/red/,'The current flag color is exposed to screen readers');
     await action('GBPUSD','Move up');assert.deepEqual((await read()).watch,['GBPUSD','EURUSD']);
     await row('EURUSD').dragTo(row('GBPUSD'));assert.deepEqual((await read()).watch,['EURUSD','GBPUSD']);
@@ -55,8 +58,8 @@ async function run(){
     assert.equal(await page.getByRole('button',{name:'Collapse group Currencies',exact:true}).evaluate(n=>n===document.activeElement),true,'Group deletion focuses the next group');
     const token=await page.locator('meta[name=replay-token]').getAttribute('content');
     const switchAccount=async value=>{account=value;const response=await context.request.post(url+'/api/test/feed',{headers:{'X-Replay-Token':token},data:{account:value}});assert.equal(response.status(),200);await page.locator('#terminal-start').click();await page.waitForFunction(value=>document.querySelector('#terminal-account').textContent.includes(value),value);};
-    await switchAccount('456');assert.equal(await page.locator('[data-watch-group]').count(),1,'A new account starts without another account’s groups');
-    assert.equal(await page.getByRole('button',{name:/^Flag EURUSD:/}).getAttribute('data-flag'),'');
+    await switchAccount('456');assert.equal(await page.getByRole('button',{name:'Actions for group Currencies',exact:true}).isVisible(),true,'Groups stay available on another account');
+    assert.equal(await page.getByRole('button',{name:/^Flag EURUSD:/}).getAttribute('data-flag'),'red');
     await switchAccount('123');assert.equal((await read()).watchGroups[0].name,'Currencies');assert.equal(await page.getByRole('button',{name:/^Flag EURUSD:/}).getAttribute('data-flag'),'red');
     await page.screenshot({path:path.join(root,'work/watchlist-groups-desktop.png')});
     await page.setViewportSize({width:390,height:844});
@@ -64,7 +67,7 @@ async function run(){
     await action('EURUSD','Move to Currencies');assert.equal((await read()).watchGroupBySymbol.EURUSD,fx,'Move menu works on compact screens');
     await page.screenshot({path:path.join(root,'work/watchlist-groups-mobile.png')});
     assert.deepEqual(errors,[]);assert.deepEqual(writes,[],'Watchlist organization does not send trading actions');
-    console.log('Watchlist passed: migration, exclusive groups, flags, drag/reorder, quote-safe focus, persistence, rename/delete, account isolation and compact Move menu.');
+    console.log('Watchlist passed: migration, exclusive groups, flags, drag/reorder, quote-safe focus, persistence, rename/delete, global account sharing and compact Move menu.');
   }finally{if(browser)await browser.close();if(server.exitCode===null&&server.signalCode===null){const stopped=once(server,'exit');server.kill();await stopped;}}
 }
 run().catch(e=>{console.error(e);process.exitCode=1;});

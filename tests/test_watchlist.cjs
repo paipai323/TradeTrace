@@ -1,6 +1,18 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const W=require('../static/terminal-watchlist.js');
 const state=()=>W.normalize({watch:['EURUSD','GBPUSD','XAUUSD']});
+test('global watchlist migration combines account groups and preserves deletions',()=>{
+ const a=state(),b=W.normalize({watch:['XAGUSD','EURUSD'],watchGroups:[{id:'fx',name:'Metals'}],watchGroupBySymbol:{XAGUSD:'fx'},watchFlags:{XAGUSD:'yellow'}});W.addGroup(a,'Forex','fx');W.moveSymbol(a,'EURUSD','fx');W.setFlag(a,'EURUSD','red');
+ const merged=W.shareAccounts({a,b});assert.deepEqual(merged.watch,[...a.watch,'XAGUSD']);assert.deepEqual(merged.watchGroups.map(g=>g.name),['Forex','Metals']);assert.notEqual(merged.watchGroups[0].id,merged.watchGroups[1].id);assert.equal(merged.watchFlags.XAGUSD,'yellow');assert.equal(merged.watchFlags.EURUSD,'red');assert.equal(merged.watchGroupBySymbol.XAGUSD,merged.watchGroups[1].id);
+ assert.deepEqual(W.shareAccounts({a,b},merged),merged);const empty=W.snapshot({watch:[]});assert.deepEqual(W.shareAccounts({a,b},empty),empty,'Removed global items do not return from old account lists');
+ const many={};for(let i=0;i<3;i++)many[i]={watch:Array.from({length:20},(_,j)=>'S'+i+'-'+j)};assert.equal(W.shareAccounts(many).watch.length,60,'Migration does not silently truncate three account lists');
+});
+test('exports ordered groups and flags without private workspace data or mutation',()=>{
+  const s=state();W.addGroup(s,'Forex','fx');W.addGroup(s,'Empty','empty');W.moveSymbol(s,'EURUSD','fx');W.moveSymbol(s,'GBPUSD','fx');W.setFlag(s,'GBPUSD','green');s.drawings={private:true};const before=JSON.stringify(s);
+  const data=W.exportWatchlist(s);
+  assert.deepEqual(data,{format:'tradetrace-watchlist',version:1,groups:[{name:'Forex',symbols:[{symbol:'EURUSD',flag:null},{symbol:'GBPUSD',flag:'green'}]},{name:'Empty',symbols:[]}],ungrouped:[{symbol:'XAUUSD',flag:null}]});
+  assert.deepEqual(W.exportWatchlist(s,'fx').groups,[data.groups[0]]);assert.deepEqual(W.exportWatchlist(s,'fx').ungrouped,[]);assert.equal(JSON.stringify(s),before);assert.throws(()=>W.exportWatchlist(s,'missing'),/unavailable/);
+});
 test('recent detections are scoped, fresh, deduplicated and sorted',()=>{
   const now=100000000,connection={account:123,server:'Demo',terminal_data_path:'terminal-A'};
   const base={type:'detected',symbol:'EURUSD',timeframe:'M15',direction:'BULL',at:now-60000,...connection};
