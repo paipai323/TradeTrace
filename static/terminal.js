@@ -15,14 +15,14 @@
   el('practice').onclick=()=>replayMode?leaveReplay():enterReplay();
   const storageKey='tradetrace.terminal.v2';
   let saved={};try{saved=JSON.parse(localStorage.getItem(storageKey)||'{}');if(!saved||typeof saved!=='object'||Array.isArray(saved))saved={};}catch(_){saved={};}
-  const sharedDrawings=A.shareDrawingAccounts(saved.workspaces,saved.sharedDrawings);
+  const sharedDrawings=A.shareDrawingSymbols(A.shareDrawingAccounts(saved.workspaces,saved.sharedDrawings),W.symbolKey);
   const sharedWatchlist=W.shareAccounts(saved.workspaces,saved.sharedWatchlist);
   let sharedWatchlistInitialized=!!saved.sharedWatchlist||Object.values(saved.workspaces||{}).some(workspace=>Array.isArray(workspace?.watch));
   const sessionChoices=[['sydney','Sydney'],['tokyo','Tokyo'],['london','London'],['new-york','New York']];
   const sessionControls=['sessions',...sessionChoices.map(([id])=>'session-'+id)];
   const indicators=['sma','ema','bb','rsi','macd','volume-indicator','no-wick',...sessionControls];
   let noWickMarkers=null,noWickKey='';
-  let chart, main, overlays={}, primitive, priceLines=[], market=null, bars=[], symbols=[], quotes={}, scope='offline';
+  let chart, main, overlays={}, primitive, priceLines=[], market=null, bars=[], symbols=[],tradableSymbols=[], quotes={}, scope='offline';
   let nextAutoConnect=0,autoReconnectBlocked=false;
   let loading=false, connecting=false, running=false, revision=0, ticketRevision=0, preview=null, submitting=false, reviewing=false, tool='cursor', pending=null, lastChartKey='', expiryTimer;
   let state={...sharedWatchlist,drawings:sharedDrawings,alerts:[],views:{}};
@@ -65,7 +65,7 @@
   }
   let planEstimate=null,planEstimateKey='',planEstimateContext='',planEstimateRevision=0,planEstimateTimer,planEstimatePending=false,planEstimateAt=0;
   const workspaceKey=()=>JSON.stringify([scope,el('symbol').value,el('timeframe').value,...(replayMode?['replay',replayEpoch]:[])]);
-  const drawingKey=()=>JSON.stringify([replayMode?scope:'shared',el('symbol').value,...(replayMode?['replay',replayEpoch]:[])]);
+  const drawingKey=()=>JSON.stringify([replayMode?scope:'shared',replayMode?el('symbol').value:W.symbolKey(el('symbol').value),...(replayMode?['replay',replayEpoch]:[])]);
   const status=message=>{el('status').textContent=message;};
   const text=(tag,value,className)=>{const node=document.createElement(tag);node.textContent=value;if(className)node.className=className;return node;};
   const safeList=value=>Array.isArray(value)?value:[];
@@ -112,7 +112,7 @@
   function layout(){return {symbol:el('symbol').value,timeframe:el('timeframe').value,style:el('style').value,indicators:Object.fromEntries(indicators.map(name=>[name,el(name).checked]))};}
   function applyLayout(value){
     if(!value||typeof value!=='object')return;
-    if(symbols.includes(value.symbol))el('symbol').value=value.symbol;
+    const resolved=resolveBrokerSymbol(value.symbol);if(resolved)el('symbol').value=resolved;
     if(validInterval(value.timeframe)){if(![...el('timeframe').options].some(o=>o.value===value.timeframe))el('timeframe').append(new Option(intervalName(value.timeframe),value.timeframe));el('timeframe').value=value.timeframe;}
     renderIntervals();
     if(['candles','line'].includes(value.style))el('style').value=value.style;
@@ -150,14 +150,20 @@
   renderIntervals();
   applyLayout(saved.settings);
   function invalidate(clear=true){ticketRevision++;preview=null;clearTimeout(expiryTimer);el('submit').hidden=true;if(clear)el('order-summary').replaceChildren();updateTicket();}
+  function quoteTimestamp(data){return data?.quote_time_utc??data?.quote_time;}
   function updateTicket(){
     renderMonitorList();
     el('setup-new').disabled=conditionBusy||submitting||reviewing||closing;
     el('condition-start').disabled=replayMode||!conditionDraftValid||conditionBusy||submitting||reviewing||closing;
     renderConditionComparison();
     el('condition-stop').disabled=!serverMonitorActive()&&!conditionBusy;
-    const fresh=market&&Date.now()/1000-market.quote_time<=30&&market.quote_time<=Date.now()/1000+5;
-    el('preview').disabled=replayMode||!market||!fresh||!!manualExpiryError()||invalidCustomSizing()||submitting||reviewing||closing||(autoDraftSizing()&&(!ticketEstimate?.auto_volume||ticketEstimate.key!==ticketEstimateKey||!!ticketEstimateError));
+    const fresh=market&&Date.now()/1000-quoteTimestamp(market)<=30&&quoteTimestamp(market)<=Date.now()/1000+5;
+    let blocker=replayMode?'Exit Replay to review a broker order.':!market?'Connect MT5 and wait for chart prices.':!fresh?(quoteTimestamp(market)>Date.now()/1000+5?'Confirming the broker clock from fresh ticks. Keep MT5 connected.':'Waiting for a fresh broker quote. Check MT5 connection and whether the market is open.'):manualExpiryError()|| (invalidCustomSizing()?'Enter an equity risk percentage from 0.01 to 100.':submitting?'The current order is being submitted. Check its result before placing another.':reviewing?'Reviewing this order…':closing?'Finish the current position close or cancellation first.':'');
+    if(!blocker&&autoDraftSizing()&&(!ticketEstimate?.auto_volume||ticketEstimate.key!==ticketEstimateKey||!!ticketEstimateError)){
+      blocker=!(Number(entryReference())>0)?'Enter a pending entry price to calculate lots.':!(Number(el('sl').value)>0)?'Add a stop loss to calculate '+equitySizingLabel()+' sizing.':ticketEstimateError||'Calculating '+equitySizingLabel()+' lots from your entry and stop loss…';
+    }
+    el('preview').disabled=!!blocker;el('preview').title=blocker||'Review the order before confirming it.';
+    const explanation=el('review-blocker');explanation.hidden=!blocker;if(explanation.textContent!==blocker)explanation.textContent=blocker;
     el('alert-add').disabled=replayMode||!market;updateCloseButtons();
   }
   function cancelClose(hide=true){
@@ -461,6 +467,9 @@
   function drawingEdits(){const key=drawingKey();if(!drawingHistory.has(key))drawingHistory.set(key,{undo:[],redo:[]});return drawingHistory.get(key);}
   function updateDrawingActions(){
     const edits=drawingEdits(),item=currentDrawings()[selectedDrawing];
+    el('drawing-color').disabled=!!item&&(!!item.locked||!['level','horizontal','trend','rectangle'].includes(item.type));el('drawing-color').value=item?(/^#[0-9a-f]{6}$/i.test(item.color)?item.color:'#e4bd70'):(/^#[0-9a-f]{6}$/i.test(saved.drawingColor)?saved.drawingColor:'#e4bd70');
+    el('drawing-color').title=item?'Color of the selected '+(item.type==='rectangle'?'zone':'drawing'):'Color for new lines and zones; select an existing drawing to recolor it.';
+    for(const button of el('drawing-color-presets').querySelectorAll('button')){button.disabled=el('drawing-color').disabled;button.setAttribute('aria-pressed',String(button.dataset.drawingColor===el('drawing-color').value));}
     el('line-text').disabled=!item||!!item.locked||!['level','trend','rectangle'].includes(item.type);
     el('drawing-style').disabled=!!item&&(!!item.locked||!['level','trend'].includes(item.type));el('drawing-style').value=item?(item.style||'DEFAULT'):(saved.drawingStyle||'DEFAULT');el('undo').disabled=!edits.undo.length;el('redo').disabled=!edits.redo.length;
     el('lock-drawing').disabled=!item;el('lock-drawing').title=item?.locked?'Unlock selected drawing':'Lock selected drawing';el('lock-drawing').setAttribute('aria-pressed',String(!!item?.locked));el('lock-drawing').querySelector('small').textContent=item?.locked?'Unlock':'Lock';el('delete-drawing').disabled=!item||!!item.locked;
@@ -518,6 +527,16 @@
     saved.drawingStyle=value;
     persist();updateDrawingActions();
   };
+  function applyDrawingColor(color){
+    const item=currentDrawings()[selectedDrawing];if(!/^#[0-9a-f]{6}$/i.test(color))return;
+    if(item){if(item.locked||!['level','horizontal','trend','rectangle'].includes(item.type))return;if(item.color!==color){recordDrawingEdit();item.color=color;}}
+    saved.drawingColor=color;updateDrawingActions();persist();primitive?.update();
+    status(item?'Selected '+(item.type==='rectangle'?'zone':'line')+' color updated.':'Color saved for new lines and zones. Select a drawing first to change its color.');
+  }
+  el('drawing-color').onchange=()=>applyDrawingColor(el('drawing-color').value);
+  for(const [name,color] of [['Gold','#e4bd70'],['Green','#43c9a0'],['Blue','#78a7ff'],['Red','#ef7385'],['Purple','#b596ed'],['White','#dce8f5']]){
+    const button=text('button','');button.type='button';button.dataset.drawingColor=color;button.style.setProperty('--drawing-swatch',color);button.setAttribute('aria-label',name+' drawing color');button.title=name;button.onclick=()=>applyDrawingColor(color);el('drawing-color-presets').append(button);
+  }
   el('snap').setAttribute('aria-pressed',String(saved.snapDrawings===true));
   el('snap').onclick=()=>{saved.snapDrawings=!saved.snapDrawings;el('snap').setAttribute('aria-pressed',String(saved.snapDrawings));persist();};
   function snapDrawingPoint(x,y,logical,event){
@@ -626,7 +645,7 @@
     if(!zoneDrag)return;const drag=zoneDrag;zoneDrag=null;
     if(el('chart').hasPointerCapture(drag.pointerId))el('chart').releasePointerCapture(drag.pointerId);
     if(!cancel&&drag.moved&&drag.a.time!==drag.b.time&&drag.a.price!==drag.b.price){
-      const list=currentDrawings();recordDrawingEdit();list.push({type:'rectangle',a:drag.a,b:drag.b});state.drawings[drawingKey()]=list;persist();setTool('cursor');selectDrawing(list.length-1);
+      const list=currentDrawings();recordDrawingEdit();list.push({type:'rectangle',a:drag.a,b:drag.b,...(/^#[0-9a-f]{6}$/i.test(saved.drawingColor)?{color:saved.drawingColor}:{})});state.drawings[drawingKey()]=list;persist();setTool('cursor');selectDrawing(list.length-1);
     }
     primitive?.update();
   }
@@ -697,7 +716,7 @@
     for(const [drawingIndex,item] of currentDrawings().concat(zoneDrag?[{type:'rectangle',a:zoneDrag.a,b:zoneDrag.b}]:[]).entries()){
       if(!item?.a)continue;const a=point(item.a),b=item.b?point(item.b):null;
       const selected=drawingIndex===selectedDrawing;
-      if(a.y===null)continue;ctx.lineWidth=selected?2.5:1.3;ctx.strokeStyle=selected?'#70e4c2':'#e4bd70';ctx.fillStyle=ctx.strokeStyle;ctx.setLineDash([]);ctx.lineCap='butt';
+      if(a.y===null)continue;ctx.lineWidth=selected?2.5:1.3;ctx.strokeStyle=/^#[0-9a-f]{6}$/i.test(item.color)?item.color:selected?'#70e4c2':'#e4bd70';ctx.fillStyle=ctx.strokeStyle;ctx.setLineDash([]);ctx.lineCap='butt';
       const horizontal=(y,label)=>{ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(size.width,y);ctx.stroke();ctx.fillText(label,8,y-5);if(item.type==='level')drawingTextBoxes.push({index:drawingIndex,x:8,y:y-18,width:ctx.measureText(label).width,height:16});};
       if(item.type==='level'){const style=A.drawingLineStyle(item);ctx.setLineDash(style.dash);ctx.lineCap=style.cap;horizontal(a.y,item.a.price.toFixed(market?.digits??5)+(typeof item.text==='string'&&item.text?' · '+item.text:''));}
       else if(isPosition(item)&&b&&a.x!==null&&b.x!==null){
@@ -722,7 +741,7 @@
       }
       else if(b&&a.x!==null&&b.x!==null&&b.y!==null){
         if(item.type==='trend'){const style=A.drawingLineStyle(item);ctx.setLineDash(style.dash);ctx.lineCap=style.cap;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();if(typeof item.text==='string'&&item.text){const label=item.text.slice(0,120),width=ctx.measureText(label).width,x=Math.max(5,Math.min(size.width-width-5,(a.x+b.x-width)/2)),y=Math.max(14,Math.min(size.height-5,(a.y+b.y)/2-8));ctx.fillText(label,x,y,Math.max(1,size.width-10));drawingTextBoxes.push({index:drawingIndex,x,y:y-13,width:Math.min(width,size.width-10),height:16});}}
-        if(item.type==='rectangle'){const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y),w=Math.abs(a.x-b.x),h=Math.abs(a.y-b.y);ctx.fillStyle='rgba(228,189,112,.10)';ctx.fillRect(x,y,w,h);ctx.strokeRect(x,y,w,h);
+        if(item.type==='rectangle'){const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y),w=Math.abs(a.x-b.x),h=Math.abs(a.y-b.y);ctx.fillStyle=(/^#[0-9a-f]{6}$/i.test(item.color)?item.color:'#e4bd70')+'1a';ctx.fillRect(x,y,w,h);ctx.strokeRect(x,y,w,h);
           if(typeof item.text==='string'&&item.text){const label=item.text.slice(0,120),width=Math.min(ctx.measureText(label).width,Math.max(1,size.width-10)),tx=Math.max(5,Math.min(size.width-width-5,x+(w-width)/2)),ty=Math.max(14,Math.min(size.height-5,y+16));ctx.fillStyle=ctx.strokeStyle;ctx.fillText(label,tx,ty,Math.max(1,size.width-10));drawingTextBoxes.push({index:drawingIndex,x:tx,y:ty-13,width,height:16});}
         }
         if(item.type==='fib')for(const ratio of [0,.236,.382,.5,.618,.786,1]){const y=a.y+(b.y-a.y)*ratio;ctx.strokeStyle=ratio===.5||ratio===.618?'#70e4c2':'#8a9cb6';ctx.beginPath();ctx.moveTo(Math.min(a.x,b.x),y);ctx.lineTo(Math.max(a.x,b.x),y);ctx.stroke();ctx.fillStyle=ctx.strokeStyle;ctx.fillText(`${ratio} · ${(item.a.price+(item.b.price-item.a.price)*ratio).toFixed(market?.digits??5)}`,Math.min(a.x,b.x)+5,y-4);}
@@ -770,7 +789,7 @@
       }
       else if(tool==='level')list.push({type:tool,a:p});else if(!pending){pending=p;primitive.update();el('tool-hint').textContent='Choose the second anchor · Escape cancels';return;}else{if(tool==='horizontal'&&p.time===pending.time){el('tool-hint').textContent='Choose a different end point to set the segment width.';return;}list.push(tool==='horizontal'?{type:'trend',horizontal:true,a:pending,b:{time:p.time,price:pending.price}}:{type:tool,a:pending,b:p});pending=null;}
       if(['level','trend'].includes(list.at(-1)?.type)&&['SOLID','DASHED','DOTTED'].includes(saved.drawingStyle))list.at(-1).style=saved.drawingStyle;
-      recordDrawingEdit(before);state.drawings[drawingKey()]=list;persist();setTool('cursor');selectDrawing(list.length-1);primitive.update();
+      if(['level','horizontal','trend','rectangle'].includes(list.at(-1)?.type)&&/^#[0-9a-f]{6}$/i.test(saved.drawingColor))list.at(-1).color=saved.drawingColor;recordDrawingEdit(before);state.drawings[drawingKey()]=list;persist();setTool('cursor');selectDrawing(list.length-1);primitive.update();
     };
     const showIndicatorValues=event=>{
       const values=Object.entries(overlays).flatMap(([name,series])=>{const point=event.seriesData.get(series);if(!Number.isFinite(point?.value))return [];const precision=name==='volume'?0:name==='rsi'?2:['macd','signal','histogram'].includes(name)?6:market?.digits??5;return [`${series.options().title||name}: ${point.value.toFixed(precision)}`];});
@@ -861,7 +880,8 @@
   function setTool(value){if(replayPicking&&value!=='cursor')return;finishPriceAlertDrag(true);finishZoneDrag(true);if(replayMode)pauseReplay();finishConditionDrag(true);conditionPick=null;finishDrawingDrag(true);selectDrawing(-1);tool=value;pending=null;document.querySelectorAll('[data-drawing]').forEach(b=>{b.classList.toggle('selected',b.dataset.drawing===value);b.setAttribute('aria-pressed',String(b.dataset.drawing===value));});chart?.applyOptions({handleScroll:value==='cursor',handleScale:{axisPressedMouseMove:true,mouseWheel:value==='cursor',pinch:value==='cursor'}});el('chart').style.cursor=value==='cursor'?'crosshair':'copy';el('tool-hint').textContent=value==='cursor'?'Scroll to zoom · click drawings to select · drag empty space to pan':value==='level'?'Click anywhere in the price pane to place a full-width level':value==='horizontal'?'Click the start price, then the end point for a horizontal segment':value==='rectangle'?'Drag from one corner to the opposite corner · Escape cancels':isPosition({type:value})?'Click to place entry · drag entry, target, stop or width handles':'Click two anchors · Escape cancels';primitive?.update();}
   function clearMarket(){resetLiveEarlier();clearAnalysis();clearChartReviewLines();finishConditionDrag(true);conditionPick=null;detachConditions('Stopped: connection or chart selection changed.');finishOrderDrag(true);if(draftSymbol&&draftSymbol!==el('symbol').value){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';}draftSymbol=el('symbol').value;if(!closing)cancelClose();finishPriceAlertDrag(true);finishZoneDrag(true);market=null;renderEquity();renderTrendDashboard(null);queueTicketEstimate();bars=[];renderNoWick();renderTicketHandles(chart.paneSize(0));renderBrokerHandles(chart.paneSize(0));lastChartKey='';invalidate();pending=null;main?.setData([]);for(const series of Object.values(overlays))series.setData([]);for(const line of priceLines)main.removePriceLine(line);priceLines=[];el('chart-empty').hidden=false;el('chart-empty').replaceChildren(text('span','Loading broker candles…'));el('ohlc').textContent='';el('bid').textContent='BID —';el('ask').textContent='ASK —';el('positions').replaceChildren();}
   function selectionChanged(){if(replayMode){changeReplaySelection();return;}revision++;clearMarket();setTool('cursor');persist();renderWatchlist();refresh();}
-  function chooseSymbol(symbol){if(!symbols.includes(symbol))return;el('symbol').value=symbol;el('search').value='';el('search-results').hidden=true;selectionChanged();}
+  function resolveBrokerSymbol(symbol){return W.resolveSymbol(symbol,symbols,tradableSymbols);}
+  function chooseSymbol(symbol){const actual=resolveBrokerSymbol(symbol);if(!actual)return;el('symbol').value=actual;el('search').value='';el('search-results').hidden=true;selectionChanged();}
   let recentNoWickSnapshot=null;
   const recentNoWickRows=new Map();
   function currentNoWickAlerts(){
@@ -894,9 +914,9 @@
     renderWatchlist();
   });
   const watchlist=W.mount(el('watchlist'),{getState:()=>state,onChange:persist,onSelect:chooseSymbol});
-  function renderWatchlist(){const recentAlerts=currentNoWickAlerts();renderRecentNoWick(recentAlerts);watchlist.render({scope,selected:el('symbol').value,quotes,symbols,replay:replayMode,recentAlerts});}
-  el('search').oninput=()=>{const query=el('search').value.trim().toLowerCase();el('search-results').hidden=!query;el('search-results').replaceChildren(...symbols.filter(s=>s.toLowerCase().includes(query)).slice(0,25).map(symbol=>{const button=text('button',symbol);button.type='button';button.onclick=()=>{if(!state.watch.includes(symbol)&&state.watch.length<W.MAX_SYMBOLS)state.watch.push(symbol);chooseSymbol(symbol);};return button;}));};
-  el('pin').onclick=()=>{const symbol=el('symbol').value;if(!symbol)return;if(!state.watch.includes(symbol)){if(state.watch.length>=W.MAX_SYMBOLS){status('Watchlist supports up to 200 markets. Remove one to add another.');return;}state.watch.push(symbol);persist();renderWatchlist();}};
+  function renderWatchlist(){const recentAlerts=currentNoWickAlerts();renderRecentNoWick(recentAlerts);watchlist.render({scope,selected:el('symbol').value,quotes,symbols,tradableSymbols,replay:replayMode,recentAlerts});}
+  el('search').oninput=()=>{const query=el('search').value.trim().toLowerCase();el('search-results').hidden=!query;el('search-results').replaceChildren(...symbols.filter(s=>s.toLowerCase().includes(query)).slice(0,25).map(symbol=>{const button=text('button',symbol);button.type='button';button.onclick=()=>{if(!state.watch.some(value=>W.symbolKey(value)===W.symbolKey(symbol))&&state.watch.length<W.MAX_SYMBOLS)state.watch.push(symbol);chooseSymbol(symbol);};return button;}));};
+  el('pin').onclick=()=>{const symbol=el('symbol').value;if(!symbol)return;if(!state.watch.some(value=>W.symbolKey(value)===W.symbolKey(symbol))){if(state.watch.length>=W.MAX_SYMBOLS){status('Watchlist supports up to 200 markets. Remove one to add another.');return;}state.watch.push(symbol);persist();renderWatchlist();}};
   function cancelPriceAlert(id){if(replayMode)return;state.alerts=state.alerts.filter(a=>a.id!==id);persist();renderAlerts();}
   function addPriceAlert(price,direction=null){
     if(replayMode||!market||!Number.isFinite(price)||price<=0)return;
@@ -913,11 +933,11 @@
       if(auto&&window.mt5Startup)await window.mt5Startup;
       status('Connecting to your running MT5 terminal…');const session=await call('session');if(!session.connected){const account=await call('connect',{path:document.getElementById('path').value||document.getElementById('terminals').value});if(typeof showAccount==='function')showAccount(account);}
       const data=await call('terminal/symbols');const nextScope=JSON.stringify([data.server,data.account]);
-      if(scope!==nextScope){invalidate();scope=nextScope;renderEquity();const source=saved.workspaces?.[scope]||{};state={...W.snapshot(sharedWatchlist),drawings:sharedDrawings,alerts:safeList(source.alerts).filter(a=>a&&typeof a.symbol==='string'&&Number.isFinite(a.price)).slice(0,20),views:source.views&&typeof source.views==='object'?source.views:{}};W.normalize(state);quotes={};}
-      symbols=data.symbols;el('symbol').replaceChildren(...symbols.map(name=>new Option(name,name)));el('symbol').disabled=!symbols.length;
+      if(scope!==nextScope){endOrderEdit();invalidate();scope=nextScope;renderEquity();const source=saved.workspaces?.[scope]||{};state={...W.snapshot(sharedWatchlist),drawings:sharedDrawings,alerts:safeList(source.alerts).filter(a=>a&&typeof a.symbol==='string'&&Number.isFinite(a.price)).slice(0,20),views:source.views&&typeof source.views==='object'?source.views:{}};W.normalize(state);quotes={};}
+      symbols=data.symbols;tradableSymbols=data.tradable_symbols||symbols;el('symbol').replaceChildren(...symbols.map(name=>new Option(name,name)));el('symbol').value='';el('symbol').disabled=!symbols.length;
       if(!symbols.length)throw Error('Your broker returned no symbols. Check MT5 connection.');
       if(!sharedWatchlistInitialized){state.watch=(data.visible?.length?data.visible:symbols).slice(0,6);sharedWatchlistInitialized=true;}
-      applyLayout(saved.settings);if(!el('symbol').value)el('symbol').value=state.watch[0]||symbols[0];
+      applyLayout(saved.settings);if(!el('symbol').value)el('symbol').value=state.watch.map(resolveBrokerSymbol).find(Boolean)||tradableSymbols.find(symbol=>symbols.includes(symbol))||symbols[0];
       renderWatchlist();renderAlerts();running=true;selectionChanged();
     }catch(error){el('feed').textContent='Waiting for MT5';status(error.message+(auto?' · Will retry automatically.':''));}finally{connecting=false;el('start').disabled=false;el('start').textContent=running?'Reconnect MT5':'Connect & load markets';}
   }
@@ -946,10 +966,10 @@
       market=next;renderEquity(next);renderTrendDashboard(next.trend_alignment);rememberStructureHistory(timeframe,next);loadStructureDrafts();
       const latest=next.bars.map(b=>({time:b[0]/1000,open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]||0}));
       const history=liveHistoryEntry();bars=mergeReplayBars(history.bars,latest);history.bars=bars;
-      const stale=Date.now()/1000-next.quote_time>30;
+      const stale=Date.now()/1000-quoteTimestamp(next)>30||quoteTimestamp(next)>Date.now()/1000+5;
       el('feed').textContent=stale?'Last available quotes':next.demo?'Demo · connected':'Live · connected';el('feed').classList.toggle('online',!stale);
       el('chart-title').textContent=`${symbol} · ${intervalLabel(timeframe)}`;el('ticket-symbol').textContent=symbol;
-      el('bid').textContent='BID '+format(next.bid);el('ask').textContent='ASK '+format(next.ask);el('quote-time').textContent=(stale?'STALE · ':'')+new Date(next.quote_time*1000).toISOString().replace('T',' ').slice(0,19)+' UTC';
+      el('bid').textContent='BID '+format(next.bid);el('ask').textContent='ASK '+format(next.ask);el('quote-time').textContent=(stale?'STALE · ':'')+new Date(quoteTimestamp(next)*1000).toISOString().replace('T',' ').slice(0,19)+' UTC';
       el('account').replaceChildren(text('strong',`${next.demo?'DEMO':'LIVE'} · ${next.account}`),text('small',next.server),...['balance','equity','margin_free'].map(name=>text('div',`${name==='margin_free'?'Free margin':name[0].toUpperCase()+name.slice(1)}  ${Number(next[name]).toFixed(2)} ${next.currency}`)));
       el('volume').min=next.volume_min;el('volume').max=next.volume_max;el('volume').step=next.volume_step;el('volume-info').textContent=`${next.volume_min}–${next.volume_max} lots · step ${next.volume_step} · spread ${format(next.ask-next.bid)}`;
       el('position-count').textContent=next.positions.length;
@@ -965,7 +985,7 @@
       if(tradeTab==='closed'&&(closedScope!==scope||Date.now()-closedAt>15000))loadClosed();
       updateTicket();renderMarket();status(next.protection_warning||(stale?'Market is quiet or closed. Showing the latest available broker candles.':`${symbol} · ${bars.length} broker candles · ${next.interval_note||'Drawings and layouts save locally'}`));
       await checkConditions(next,version);
-      const quoteSymbols=[...new Set([...state.watch,...state.alerts.filter(a=>!a.fired).map(a=>a.symbol)])].filter(symbol=>symbols.includes(symbol));
+      const quoteSymbols=[...new Set([...state.watch.map(resolveBrokerSymbol).filter(Boolean),...state.alerts.filter(a=>!a.fired).map(a=>a.symbol)])].filter(symbol=>symbols.includes(symbol));
       if(quoteSymbols.length){try{const batches=[];for(let i=0;i<quoteSymbols.length;i+=40)batches.push(quoteSymbols.slice(i,i+40));const results=await Promise.all(batches.map(symbols=>call('terminal/quotes',{symbols})));if(version===revision){if(results.some(result=>JSON.stringify([result.server,result.account])!==scope))throw Error('Account changed. Reconnect MT5.');quotes=Object.assign({},...results.map(result=>result.quotes));renderWatchlist();checkAlerts();}}catch(error){if(version===revision)status('Chart loaded; watchlist quotes unavailable: '+error.message);}}
     }catch(error){if(version===revision){el('feed').textContent='Disconnected';el('feed').classList.remove('online');status(error.message);detachConditions('Stopped: market connection lost.');running=false;nextAutoConnect=Date.now()+10000;market=null;renderEquity();invalidate();}}
     finally{loading=false;if(version!==revision)refresh();}
@@ -1195,7 +1215,7 @@
     el('analysis-panel').hidden=false;
     const tf=el('timeframe').value,n=Number(el('analysis-sensitivity').value),higher=el('analysis-higher').value,result=showStructure?chartStructure(tf,n):null,htf=showStructure?chartStructure(higher,n):null;
     const bias=value=>value===1?'Bullish':value===-1?'Bearish':'Undetermined';
-    const stale=Date.now()/1000-market.quote_time>30;
+    const stale=Date.now()/1000-quoteTimestamp(market)>30;
     el('analysis-freshness').textContent=stale?'Stale quotes':'';el('analysis-freshness').hidden=!stale;
     const higherValid=(()=>{const seconds=code=>{const [,unit,n]=intervalParts(code);return Number(n)*intervalUnits[unit][3];};return seconds(higher)>seconds(tf);})();
     el('analysis-summary').textContent=`${intervalLabel(tf)} structure · ${result?bias(result.bias):'Loading'}`;
@@ -1943,7 +1963,7 @@
 
   function setupReadiness(){
     const checks=[],add=(name,state,message)=>checks.push({name,state,message}),trade=el('condition-action').value!=='ALERT';
-    const fresh=market&&Date.now()/1000-market.quote_time<=30&&market.quote_time<=Date.now()/1000+5;
+    const fresh=market&&Date.now()/1000-quoteTimestamp(market)<=30&&quoteTimestamp(market)<=Date.now()/1000+5;
     const monitoring=readMonitorSettings();if(monitoring.group_policy==='FIRST_ENTRY'&&!monitoring.group)add('Linked setups','blocked','Name a linked group for first-entry cancellation.');
     add('Quotes',fresh?'ready':'blocked',!market?'Connect MT5 and load this market.':fresh?'Current broker quote available.':'Quote is stale. Wait for a fresh quote or reconnect.');
     if(el('executor').value==='EA'){

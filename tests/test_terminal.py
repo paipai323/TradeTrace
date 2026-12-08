@@ -6,6 +6,23 @@ from terminal import Terminal
 
 
 class TerminalTests(unittest.TestCase):
+    def test_symbol_list_identifies_tradable_account_variants(self):
+        self.mt.symbols_get.return_value=[Row(name='EURUSD',visible=True,trade_mode=0),Row(name='EURUSDc',visible=True,trade_mode=4),Row(name='GBPUSD',visible=False,trade_mode=3)]
+        result=self.terminal.symbols()
+        self.assertEqual(result['tradable_symbols'],['EURUSDc'])
+        self.assertEqual(result['symbols'],['EURUSD','EURUSDc','GBPUSD'])
+    def test_future_broker_clock_needs_tick_progress_and_stale_quotes_still_block(self):
+        now=[10000.];self.terminal._order_clock=lambda:now[0];self.tick.time=now[0]+7200
+        timestamp=self.terminal.quote_clock.timestamp
+        self.terminal.quote_clock.timestamp=lambda key,raw,current:timestamp(key,raw,current,now[0])
+        with self.assertRaisesRegex(ValueError,'stale'):
+            self.terminal.preview(self.body)
+        now[0]+=2;self.tick.time+=2
+        preview=self.terminal.preview(self.body)
+        self.assertIn('preview',preview);self.mt.order_send.assert_not_called()
+        now[0]+=31
+        with self.assertRaisesRegex(ValueError,'stale'):
+            self.terminal.preview(self.body)
     def test_accepted_order_saves_protection_and_storage_failure_never_retries(self):
         journal = Mock()
         self.terminal.bridge.journal = journal

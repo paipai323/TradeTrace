@@ -103,7 +103,7 @@ class ConditionRun:
         first=sequence.rows[0] if sequence.rows else None
         initial=self.terminal.market(dict(symbol=symbol,timeframe=first['timeframe'] if first and first['mode']=='CANDLE' else 'M1'))
         if (initial['account'],initial['server'])!=(str(account.login),account.server):raise ValueError('Account changed during Start.')
-        if not finite(initial.get('quote_time')) or not self.clock()-30<=initial['quote_time']<=self.clock()+5:raise ValueError('Quote is stale at Start.')
+        if not finite(initial.get('quote_time_utc',initial.get('quote_time'))) or not self.clock()-30<=initial.get('quote_time_utc',initial['quote_time'])<=self.clock()+5:raise ValueError('Quote is stale at Start.')
         if first:sequence.observe(initial['bid'],initial['quote_time'],closed(initial) if first['mode']=='CANDLE' else [])
         invalidation=self._resolve_invalidation(settings.get('invalidation'),ticket,symbol,initial)
         self.stop({'reason':'Stopped: replaced by an explicitly started setup.'})
@@ -154,7 +154,7 @@ class ConditionRun:
         if (data['account'],data['server'])!=(run['account'],run['server']):raise ValueError('MT5 account changed.')
         if bool(data.get('demo'))!=run['demo']:raise ValueError('MT5 account type changed.')
         if run['action']!='ALERT' and data.get('trading_allowed') is False:raise ValueError('MT5 trading permission was disabled.')
-        if not finite(data.get('quote_time')) or not self.clock()-30<=data['quote_time']<=self.clock()+5:raise MonitorInterruption('Quote is stale.','stale_quote',data.get('quote_time'))
+        if not finite(data.get('quote_time_utc',data.get('quote_time'))) or not self.clock()-30<=data.get('quote_time_utc',data['quote_time'])<=self.clock()+5:raise MonitorInterruption('Quote is stale.','stale_quote',data.get('quote_time'))
         return data
 
 
@@ -247,7 +247,7 @@ class ConditionRun:
             if not finite(buffer) or int(buffer)!=buffer or not 0<=buffer<=1000000:raise ValueError('Invalidation buffer must be 0–1,000,000 broker ticks.')
             data=self.terminal.market(dict(symbol=symbol,timeframe=tf))
             if (data['account'],data['server'],bool(data.get('demo')))!=(initial['account'],initial['server'],bool(initial.get('demo'))):raise ValueError('Account changed while establishing invalidation.')
-            if not finite(data.get('quote_time')) or not self.clock()-30<=data['quote_time']<=self.clock()+5:raise ValueError('Invalidation quote is stale.')
+            if not finite(data.get('quote_time_utc',data.get('quote_time'))) or not self.clock()-30<=data.get('quote_time_utc',data['quote_time'])<=self.clock()+5:raise ValueError('Invalidation quote is stale.')
             model=Structure(n)
             for bar in closed(data):model.push(bar)
             swings=model.lows if ticket['side']=='BUY' else model.highs;swing=swings[-1] if swings else None

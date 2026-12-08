@@ -7,6 +7,7 @@ import secrets
 import time
 from datetime import datetime, timezone, timedelta
 from timeframes import NATIVE, interval, aggregate
+from quote_clock import QuoteClock
 
 
 def check_breakout(guard,side,tick):
@@ -31,6 +32,14 @@ class Terminal:
         self.previews = {}
         self.bulk_close_previews = {}
         self.condition_attempts = {}
+        self.quote_clock = QuoteClock()
+
+    def quote_time(self, tick, symbol, account):
+        return self.quote_clock.timestamp((str(account.login),account.server,symbol),tick.time,self._order_clock())
+
+    def fresh_quote(self, tick, symbol, account):
+        stamp=self.quote_time(tick,symbol,account)
+        return math.isfinite(stamp) and -5<=self._order_clock()-stamp<=30
 
     def connection(self, trading=False):
         self.bridge.check()
@@ -48,7 +57,7 @@ class Terminal:
         rows = mt.symbols_get()
         if rows is None:
             raise ValueError('Cannot load broker symbols.')
-        return dict(symbols=sorted(s.name for s in rows), visible=[s.name for s in rows if s.visible], account=str(account.login), server=account.server,
+        return dict(symbols=sorted(s.name for s in rows), tradable_symbols=[s.name for s in rows if getattr(s,'trade_mode',4) in (1,2,4)], visible=[s.name for s in rows if s.visible], account=str(account.login), server=account.server,
                     currency=account.currency, demo=account.trade_mode == mt.ACCOUNT_TRADE_MODE_DEMO)
 
     def quotes(self, body):
@@ -65,7 +74,7 @@ class Terminal:
                 continue
             tick = mt.symbol_info_tick(symbol)
             if tick is not None and 0 < tick.bid <= tick.ask and math.isfinite(tick.bid) and math.isfinite(tick.ask):
-                quotes[symbol] = dict(bid=tick.bid, ask=tick.ask, time=tick.time)
+                quotes[symbol] = dict(bid=tick.bid, ask=tick.ask, time=self.quote_time(tick,symbol,account),broker_time=tick.time)
         self.bridge.check()
         return dict(quotes=quotes, account=str(account.login), server=account.server)
 
@@ -145,7 +154,7 @@ class Terminal:
         trends = alignment_dashboard(mt, symbol) if body.get('trend_dashboard') is True else None
         self.bridge.check()
         return dict(bars=bars, interval_note=note, trend_alignment=trends, trading_allowed=trading_allowed, protection_warning=protection_warning,
-                    bid=tick.bid, ask=tick.ask, quote_time=tick.time, digits=info.digits,
+                    bid=tick.bid, ask=tick.ask, quote_time=tick.time, quote_time_utc=self.quote_time(tick,symbol,account), digits=info.digits,
                     tick_size=info.trade_tick_size,point=info.point,stops_distance=info.trade_stops_level*info.point,
                     volume_min=info.volume_min, volume_max=info.volume_max, volume_step=info.volume_step,
                     specified_expiry=bool(int(getattr(info,'expiration_mode',0))&4),
@@ -167,7 +176,7 @@ class Terminal:
                 side=0 if row.type in (0,2,4,6) else 1
                 tick=mt.symbol_info_tick(row.symbol) if kind=='position' else None
                 entry=(tick.bid if side==0 else tick.ask) if tick else (getattr(row,'price_stoplimit',0) if row.type in (6,7) else row.price_open)
-                if not all(math.isfinite(value) for value in (sl,entry,volume)) or sl<=0 or entry<=0 or volume<=0 or kind=='position' and (tick is None or not 0<=time.time()-tick.time<=30):unknown.append(dict(ticket=ticket,symbol=row.symbol,kind=kind,reason='Missing stop or quote'));continue
+                if not all(math.isfinite(value) for value in (sl,entry,volume)) or sl<=0 or entry<=0 or volume<=0 or kind=='position' and (tick is None or not self.fresh_quote(tick,row.symbol,account)):unknown.append(dict(ticket=ticket,symbol=row.symbol,kind=kind,reason='Missing stop or quote'));continue
                 loss=mt.order_calc_profit(side,row.symbol,volume,entry,sl)
                 if loss is None or not math.isfinite(loss):unknown.append(dict(ticket=ticket,symbol=row.symbol,kind=kind,reason='Broker calculation unavailable'));continue
                 risk=max(0.,-float(loss));total+=risk;items.append(dict(ticket=ticket,symbol=row.symbol,kind=kind,risk=risk))
@@ -185,7 +194,7 @@ class Terminal:
         info,tick=mt.symbol_info(symbol),mt.symbol_info_tick(symbol)
         if info is None or tick is None or side not in ('BUY','SELL'):
             raise ValueError('Select a valid symbol and side.')
-        if self._order_clock()-tick.time>30 or tick.time>self._order_clock()+5 or not (0<tick.bid<=tick.ask):
+        if not self.fresh_quote(tick,symbol,account) or not (0<tick.bid<=tick.ask):
             raise ValueError('Quote is stale or invalid.')
         settings=body.get('auto_plan')
         if not isinstance(settings,dict):raise ValueError('Automatic trade plan settings are missing.')
@@ -292,7 +301,7 @@ class Terminal:
             raise ValueError('Broker profit calculation unavailable for this plan.')
         self.bridge.check()
         return dict(account=str(account.login),server=account.server,currency=account.currency,risk=abs(risk),reward=reward,
-                    mark_to_market=mark if mark is not None and math.isfinite(mark) else None,quote_time=tick.time,
+                    mark_to_market=mark if mark is not None and math.isfinite(mark) else None,quote_time=self.quote_time(tick,symbol,account),
                     note='Hypothetical gross estimate; excludes commission, swap and slippage. This is not an open position.')
 
     def estimate(self, body):
@@ -369,7 +378,7 @@ class Terminal:
         if body.get('condition_breakout') and body.get('order_kind','MARKET')=='MARKET' and tick:check_breakout(body['condition_breakout'],body.get('side'),tick)
         if info is None or tick is None or side not in ('BUY', 'SELL'):
             raise ValueError('Select a valid symbol and side.')
-        if self._order_clock() - tick.time > 30 or tick.time > self._order_clock() + 5 or not (0 < tick.bid <= tick.ask):
+        if not self.fresh_quote(tick,symbol,account) or not (0 < tick.bid <= tick.ask):
             raise ValueError('Quote is stale or invalid. Wait for a fresh market quote.')
         volume, sl, tp = [float(body.get(k) or 0) for k in ('volume', 'sl', 'tp')]
         if not all(math.isfinite(v) for v in (volume, sl, tp)) or min(sl, tp) < 0:
@@ -468,7 +477,7 @@ class Terminal:
         if not mt.symbol_select(position.symbol,True):raise ValueError('Cannot load the position symbol.')
         info,tick=mt.symbol_info(position.symbol),mt.symbol_info_tick(position.symbol)
         if info is None or tick is None:raise ValueError('Cannot read the position quote.')
-        if time.time()-tick.time>30 or tick.time>time.time()+5 or not (0<tick.bid<=tick.ask):raise ValueError('Quote is stale or invalid. Wait for a fresh quote.')
+        if not self.fresh_quote(tick,position.symbol,account) or not (0<tick.bid<=tick.ask):raise ValueError('Quote is stale or invalid. Wait for a fresh quote.')
         sl,tp=[float(body.get(k) or 0) for k in ('sl','tp')]
         if not all(math.isfinite(v) and v>=0 for v in (sl,tp)):raise ValueError('Enter finite, positive SL/TP prices, or zero to remove.')
         for value in (sl,tp):

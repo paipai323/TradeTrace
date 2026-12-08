@@ -446,3 +446,9 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 .terminal-sidebar-tabs{margin-bottom:14px;position:sticky;top:0;z-index:2;background:#0e1926}#terminal-sidebar-order[hidden],#terminal-sidebar-setups[hidden]{display:none}#terminal-sidebar-order #terminal-quick-editor>summary{display:none}#terminal-sidebar-order #terminal-ticket>:not(.terminal-setup-risk):not(#terminal-ticket-symbol):not(#terminal-setup-order-panel){display:none!important}#terminal-sidebar-order #terminal-setup-order-panel{display:block!important}#terminal-sidebar-order #terminal-quick-editor-host{border:0;padding:0}#terminal-sidebar-order .terminal-setup-risk{margin-top:0}
 
 .terminal-sidebar-tabs{margin:0 0 14px;padding:4px 0}
+
+.terminal-drawing-color{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:#aebfd5;margin:0}#terminal-pane .terminal-drawing-color input{width:30px;height:30px;padding:2px;cursor:pointer;border:1px solid #35475e;border-radius:5px;background:#172336}
+
+.terminal-drawing-color-presets{display:inline-flex;align-items:center;gap:3px}#terminal-pane .terminal-drawing-color-presets button{width:20px;height:20px;min-width:20px;padding:0;border:2px solid transparent;border-radius:50%;background:var(--drawing-swatch)}#terminal-pane .terminal-drawing-color-presets button[aria-pressed=true]{border-color:#ffffff;box-shadow:0 0 0 1px #73869c}#terminal-pane .terminal-drawing-color-presets button:disabled{opacity:.35;cursor:not-allowed}
+
+.terminal-review-blocker{font-size:11px;line-height:1.5;color:#e8bd78;margin:8px 0}

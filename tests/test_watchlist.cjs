@@ -1,6 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const W=require('../static/terminal-watchlist.js');
 const state=()=>W.normalize({watch:['EURUSD','GBPUSD','XAUUSD']});
+test('resolves cent and dollar symbol names without guessing ambiguous instruments',()=>{
+ assert.equal(W.symbolKey('AUDJPYc'),'AUDJPY');assert.equal(W.symbolKey('XAUUSD.cent'),'XAUUSD');assert.equal(W.symbolKey('US30c'),'US30c');
+ assert.equal(W.resolveSymbol('AUDJPYc',['AUDJPY','GBPUSD']),'AUDJPY');assert.equal(W.resolveSymbol('AUDJPY',['AUDJPYc']),'AUDJPYc');
+ assert.equal(W.resolveSymbol('AUDJPY',['AUDJPYc','AUDJPY.cent']),null);assert.equal(W.resolveSymbol('AUDJPY',['AUDJPY','AUDJPYc'],['AUDJPYc']),'AUDJPYc');assert.equal(W.resolveSymbol('AUDJPYc',['EURUSD']),null);
+});
 test('global watchlist migration combines account groups and preserves deletions',()=>{
  const a=state(),b=W.normalize({watch:['XAGUSD','EURUSD'],watchGroups:[{id:'fx',name:'Metals'}],watchGroupBySymbol:{XAGUSD:'fx'},watchFlags:{XAGUSD:'yellow'}});W.addGroup(a,'Forex','fx');W.moveSymbol(a,'EURUSD','fx');W.setFlag(a,'EURUSD','red');
  const merged=W.shareAccounts({a,b});assert.deepEqual(merged.watch,[...a.watch,'XAGUSD']);assert.deepEqual(merged.watchGroups.map(g=>g.name),['Forex','Metals']);assert.notEqual(merged.watchGroups[0].id,merged.watchGroups[1].id);assert.equal(merged.watchFlags.XAGUSD,'yellow');assert.equal(merged.watchFlags.EURUSD,'red');assert.equal(merged.watchGroupBySymbol.XAGUSD,merged.watchGroups[1].id);

@@ -2,6 +2,17 @@
 ((root)=>{
   'use strict';
   const MAX_SYMBOLS=200,MAX_GROUPS=200;
+  const currencies=new Set(['AUD','CAD','CHF','EUR','GBP','JPY','NZD','USD','XAU','XAG','SGD','HKD','NOK','SEK','DKK','ZAR','MXN','TRY','CNH','CNY','PLN','CZK','HUF','THB']);
+  function symbolKey(symbol){
+    if(typeof symbol!=='string')return symbol;
+    const match=/^([A-Z]{3})([A-Z]{3})(?:[._-]?(?:c|cent))?$/i.exec(symbol);
+    return match&&currencies.has(match[1].toUpperCase())&&currencies.has(match[2].toUpperCase())?(match[1]+match[2]).toUpperCase():symbol;
+  }
+  function resolveSymbol(symbol,symbols,tradable=symbols){
+    if(symbols.includes(symbol)&&tradable.includes(symbol))return symbol;
+    const key=symbolKey(symbol);if(symbols.includes(key)&&tradable.includes(key))return key;
+    const allowed=new Set(tradable),matches=symbols.filter(name=>allowed.has(name)&&symbolKey(name)===key);return matches.length===1?matches[0]:null;
+  }
   const colors={red:'#ed6a79',orange:'#efa85e',yellow:'#e6ca66',green:'#70cda8',blue:'#78a7ff',purple:'#b596ed'};
   function recentAlerts(events,connection,now=Date.now()){
     if(!connection?.account||!connection?.server)return [];
@@ -235,17 +246,17 @@
         if(focus.flag)this.rows.get(focus.flag)?.flag.focus({preventScroll:true});else if(focus.more)this.rows.get(focus.more)?.more.focus({preventScroll:true});else if(focus.select)this.rows.get(focus.select)?.select.focus({preventScroll:true});else if(focus.toggle!==undefined)this.groups.get(focus.toggle)?.toggle.focus({preventScroll:true});else if(focus.group)this.groups.get(focus.group)?.menu?.focus({preventScroll:true});
       }
       for(const [symbol,item] of this.rows){
-        const flag=s.watchFlags[symbol]||'',quote=context.quotes[symbol];
-        item.row.classList.toggle('active',symbol===context.selected);item.select.setAttribute('aria-current',String(symbol===context.selected));
-        item.select.disabled=Array.isArray(context.symbols)&&!context.symbols.includes(symbol);item.select.title=item.select.disabled?'Unavailable on this account’s broker; kept in your global watchlist.':'Open '+symbol;
+        const actual=Array.isArray(context.symbols)?resolveSymbol(symbol,context.symbols,context.tradableSymbols||context.symbols):symbol,flag=s.watchFlags[symbol]||'',quote=context.quotes[actual];
+        item.row.classList.toggle('active',actual===context.selected);item.select.setAttribute('aria-current',String(actual===context.selected));
+        item.select.firstChild.textContent=actual||symbol;item.select.disabled=!actual;item.select.title=!actual?'Unavailable or ambiguous on this account’s broker; kept in your global watchlist.':actual===symbol?'Open '+symbol:'Open '+actual+' on this account (saved as '+symbol+').';
         item.flag.dataset.flag=flag;item.flag.textContent=flag?'⚑':'⚐';item.flag.style.color=colors[flag]||'';item.flag.title=flag?symbol+' · '+flag+' flag':'Flag '+symbol;item.flag.setAttribute('aria-label','Flag '+symbol+': '+(flag||'no flag'));
         item.price.textContent=!context.replay&&Number.isFinite(quote?.bid)?Number(quote.bid).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:8}):'—';
-        const recent=!context.replay&&context.recentAlerts?.find(e=>e.symbol===symbol);
+        const recent=!context.replay&&context.recentAlerts?.find(e=>e.symbol===actual);
         item.alert.hidden=!recent;
         if(recent){item.alert.dataset.direction=recent.direction;item.alert.textContent=(recent.direction==='BULL'?'↑ ':'↓ ')+recent.timeframe+' · '+alertAge(recent.at);item.alert.title='No Wick · '+(recent.direction==='BULL'?'Bullish':'Bearish')+' · '+new Date(recent.at).toLocaleString();}
       }
     }
   }
-  const api={MAX_SYMBOLS,MAX_GROUPS,colors,recentAlerts,alertAge,normalize,snapshot,shareAccounts,exportWatchlist,addGroup,renameGroup,deleteGroup,moveGroup,toggleGroup,moveSymbol,shiftSymbol,setFlag,removeSymbol,mount:(host,options)=>new Watchlist(host,options)};
+  const api={MAX_SYMBOLS,MAX_GROUPS,symbolKey,resolveSymbol,colors,recentAlerts,alertAge,normalize,snapshot,shareAccounts,exportWatchlist,addGroup,renameGroup,deleteGroup,moveGroup,toggleGroup,moveSymbol,shiftSymbol,setFlag,removeSymbol,mount:(host,options)=>new Watchlist(host,options)};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalWatchlist=api;
 })(globalThis);

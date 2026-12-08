@@ -1,6 +1,11 @@
 const assert=require('node:assert/strict');
 const A=require('../static/terminal-analysis.js');
 {
+ const line={type:'level',a:{time:100,price:1.1}},zone={type:'rectangle',a:{time:100,price:1.1},b:{time:200,price:1.2}};
+ const source={'["shared","EURUSDc"]':[line],'["shared","EURUSD"]':[line,zone]},before=JSON.stringify(source);
+ assert.deepEqual(A.shareDrawingSymbols(source,s=>s.replace(/c$/,'')),{'["shared","EURUSD"]':[line,zone]});assert.equal(JSON.stringify(source),before,'Cent/dollar drawing migration preserves existing data');
+}
+{
  const line={type:'level',a:{time:100,price:1.1}},zone={type:'rectangle',a:{time:100,price:1.1},b:{time:200,price:1.2},text:'Shared zone'};
  const workspaces={first:{drawings:{[JSON.stringify(['first','EURUSD','M5'])]:[line]}},second:{drawings:{[JSON.stringify(['second','EURUSD'])]:[line,zone],[JSON.stringify(['second','GBPUSD'])]:[line],[JSON.stringify(['second','EURUSD','replay',1])]:[zone]}}};
  const before=JSON.stringify(workspaces),shared=A.shareDrawingAccounts(workspaces);

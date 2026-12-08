@@ -111,6 +111,17 @@
     }
     return result;
   }
+  function shareDrawingSymbols(drawings,symbolKey){
+    const result={},seen=new Map();
+    for(const [key,items] of Object.entries(drawings)){
+      let parts;try{parts=JSON.parse(key);}catch(_){result[key]=items;continue;}
+      const target=Array.isArray(parts)&&parts.length===2&&parts[0]==='shared'?JSON.stringify(['shared',symbolKey(parts[1])]):key;
+      if(!Array.isArray(items)){result[target]=items;continue;}
+      if(!Array.isArray(result[target])){result[target]=[];seen.set(target,new Set());}
+      for(const item of items){const fingerprint=JSON.stringify(item);if(!seen.get(target).has(fingerprint)){seen.get(target).add(fingerprint);result[target].push(item);}}
+    }
+    return result;
+  }
   // Fractional-pip quotes have 3 or 5 decimals; other quotes use one point.
   function pipSize(digits){return Number('1e-'+([3,5].includes(digits)?digits-1:digits));}
   function positionMetrics(item){
@@ -143,6 +154,6 @@
     const rules=model.bias===1?['BOS_UP','MS_DOWN']:model.bias===-1?['BOS_DOWN','MS_UP']:[];
     return {bias:model.bias,count:model.count,events,swings:[...swings.values()],levels:rules.map(rule=>({rule,...model.snapshot(rule)})).filter(item=>item.level&&!item.broken)};
   }
-  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,shareDrawingAccounts,positionMetrics,pipSize};
+  const api={noWickMarkers,drawingLineStyle,snapCandle,structureAnalysis,values,sma,ema,rsi,bollinger,macd,points,logicalToTime,timeToLogical,timeToCoordinate,hitDrawing,shareDrawingTimeframes,shareDrawingAccounts,shareDrawingSymbols,positionMetrics,pipSize};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalAnalysis=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

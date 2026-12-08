@@ -168,7 +168,7 @@ Demo and live accounts support execution. Reviews identify the connected account
 - **Copy entry + SL/TP to ticket** copies the plan's side, entry, stop, target and
   lots into a pending-order draft. Limit or stop is inferred from the entry price.
   Copying does not submit an order; account-bound review and confirmation remain
-  required. Plans save and remain shared across timeframes and accounts for the exact same broker symbol. Existing account drawings are merged once, with identical duplicates removed. Watchlists are shared across accounts too. Alerts and broker trading actions remain account-specific; replay drawings remain temporary.
+  required. Plans save and remain shared across timeframes and accounts for the same broker symbol, including recognized cent/dollar forex and metal aliases such as EURUSDc/EURUSD. Existing account drawings are merged once, with identical duplicates removed. Watchlists are shared across accounts too. Alerts and broker trading actions remain account-specific; replay drawings remain temporary.
 - Settings, watchlists, visible time ranges, drawings and alerts autosave to
   browser local storage. **Save layout / Restore layout** keeps an explicit
   symbol, interval, style and indicator preset. These settings are specific to the
@@ -706,3 +706,5 @@ The account/terminal and each position are rechecked before sending. If anything
 TradeTrace keeps an account-specific local SL/TP reference history for accepted orders and amendments, plus changes observed in open positions while Terminal is connected. Replay uses the latest saved reference before close when broker levels are unavailable. Removed levels stay removed. These references are included in journal backups; changes made while TradeTrace is not observing cannot be recovered retroactively.
 
 Choose Custom % of equity under Lot sizing to enter an equity risk percentage from 0.01 to 100. Lots are calculated from the SL, rounded down to the broker volume step, and limited by broker volume rules. The custom percentage is retained in drafts and saved setup settings. Blank or invalid values block normal order review; Manual lots remains available.
+
+When switching cent and dollar accounts, recognized forex/metal cent suffixes resolve to the active account’s tradable symbol. The chart, watchlist quotes, and order review use that actual broker symbol. Saved group memberships and flags are retained. Ambiguous or unsupported aliases stay unavailable rather than selecting a different instrument.
