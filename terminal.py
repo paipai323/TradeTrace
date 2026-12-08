@@ -132,11 +132,19 @@ class Terminal:
             raise ValueError('Market data or positions unavailable. Check MT5 connection.')
         self.bridge.check()
         fields = ('ticket', 'symbol', 'type', 'volume', 'price_open', 'price_current', 'sl', 'tp', 'profit')
+        protection_warning = None
+        if getattr(self.bridge, 'journal', None):
+            try:
+                for position in positions:
+                    self.bridge.journal.record_levels(account.login, account.server, position.symbol,
+                        position=getattr(position, 'identifier', position.ticket), sl=position.sl, tp=position.tp)
+            except Exception:
+                protection_warning = 'SL/TP history could not be saved locally.'
         terminal = mt.terminal_info()
         trading_allowed = bool(account.trade_allowed and account.trade_expert and terminal and terminal.connected and terminal.trade_allowed and not terminal.tradeapi_disabled)
         trends = alignment_dashboard(mt, symbol) if body.get('trend_dashboard') is True else None
         self.bridge.check()
-        return dict(bars=bars, interval_note=note, trend_alignment=trends, trading_allowed=trading_allowed,
+        return dict(bars=bars, interval_note=note, trend_alignment=trends, trading_allowed=trading_allowed, protection_warning=protection_warning,
                     bid=tick.bid, ask=tick.ask, quote_time=tick.time, digits=info.digits,
                     tick_size=info.trade_tick_size,point=info.point,stops_distance=info.trade_stops_level*info.point,
                     volume_min=info.volume_min, volume_max=info.volume_max, volume_step=info.volume_step,
@@ -426,7 +434,7 @@ class Terminal:
                 raise ValueError('Condition entries require SL and TP.')
             if body.get('condition_risk_auto'):
                 percent=float(body.get('condition_risk_percent',2))
-                if not math.isfinite(percent) or not .01<=percent<=2:raise ValueError('Choose .01–2% equity risk.')
+                if not math.isfinite(percent) or not .01<=percent<=2.5:raise ValueError('Choose .01–2.5% equity risk.')
                 adverse = price if pending and body.get('condition_min_rr') else price + (1 if side == 'BUY' else -1) * 20 * info.point
                 loss = mt.order_calc_profit(mt.ORDER_TYPE_BUY if side == 'BUY' else mt.ORDER_TYPE_SELL, symbol, volume, adverse, sl)
                 original_budget=float(body.get('condition_risk_budget',account.equity*percent/100))
@@ -456,6 +464,7 @@ class Terminal:
         snapshot={k:getattr(position,k) for k in ('symbol','type','volume','price_open','sl','tp')}
         if 'expected' in body and body['expected']!=snapshot:raise ValueError('Position changed since review. Review its current levels again.')
         body['expected']=snapshot
+        body['_protection_position'] = getattr(position, 'identifier', position.ticket)
         if not mt.symbol_select(position.symbol,True):raise ValueError('Cannot load the position symbol.')
         info,tick=mt.symbol_info(position.symbol),mt.symbol_info_tick(position.symbol)
         if info is None or tick is None:raise ValueError('Cannot read the position quote.')
@@ -596,6 +605,7 @@ class Terminal:
             self.condition_attempts[key] = now
         final_guard=body.get('_before_order_send')
         if callable(final_guard):final_guard()
+        protection_stamp = int(time.time()*1000)
         result = self.bridge.mt.order_send(request)
         if result is None:
             raise ValueError('Execution outcome unknown. Check MT5 positions and history before placing another order.')
@@ -611,6 +621,16 @@ class Terminal:
                     operation=operation,remaining_volume=remaining,expires_at=request.get('expiration'),
                     price=result.price, volume=result.volume, requested_price=request.get('price'), order_type=request.get('type'),
                     message='Check MT5 positions/history for final execution status. Do not automatically retry.')
+        if result.retcode in (10008,10009,10010) and operation not in ('close','cancel') and getattr(self.bridge, 'journal', None):
+            try:
+                self.bridge.journal.record_levels(account.login, account.server, request['symbol'],
+                    position=preview['body'].get('_protection_position', request.get('position', '')), order=request.get('order') or result.order,
+                    sl=request.get('sl', 0), tp=request.get('tp', 0), stamp=protection_stamp)
+                response['protection_recorded'] = True
+            except Exception:
+                # Never turn a completed broker send into an apparent failure/retry.
+                response['protection_recorded'] = False
+                response['protection_warning'] = 'Order request completed, but SL/TP history could not be saved. Check MT5; do not resend.'
         if preview['body'].get('condition_entry') and result.retcode in (10008,10009,10010):
             try:
                 self.bridge.journal.record_condition_entry(

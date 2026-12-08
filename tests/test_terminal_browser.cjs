@@ -159,8 +159,7 @@ let browser;
   // Both anchors may be in empty future space and above every candle high.
   const chartWidth=(await page.locator('#terminal-chart').boundingBox()).width;
   await page.locator('[data-drawing="rectangle"]').click();
-  await page.locator('#terminal-chart').click({position:{x:chartWidth-140,y:10}});
-  await page.locator('#terminal-chart').click({position:{x:chartWidth-95,y:20}});
+  const futureZoneBox=await page.locator('#terminal-chart').boundingBox();await page.mouse.move(futureZoneBox.x+chartWidth-140,futureZoneBox.y+10);await page.mouse.down();await page.mouse.move(futureZoneBox.x+chartWidth-95,futureZoneBox.y+20,{steps:5});await page.mouse.up();
   storage=await page.evaluate(()=>JSON.parse(localStorage.getItem('tradetrace.terminal.v2')));
   const futureDrawing=Object.values(storage.workspaces[JSON.stringify(['Test-Demo','123'])].drawings).flat().at(-1);
   assert.equal(futureDrawing.type,'rectangle');
@@ -185,7 +184,7 @@ let browser;
   });
   await page.locator('#terminal-pane').screenshot({path:path.join(root,'work/shared-timeframe.png')});
   await page.locator('#terminal-chart').click({position:await levelPosition.jsonValue()});
-  assert.equal(await page.locator('#terminal-selection-values').isVisible(),true,'M5 drawing selectable on H1');
+  assert.equal(await page.locator('#terminal-selection-values').isVisible(),false,'Selecting an M5 drawing on H1 does not show a bottom information row');
   assert.ok((await page.locator('#terminal-selection-values').textContent()).includes(sharedBeforeSwitch[0].a.price.toFixed(5)));
   await page.locator('[data-drawing="level"]').click();await page.locator('#terminal-chart').click({position:{x:200,y:210}});
   assert.equal((await readDrawings()).length,4,'new H1 drawing shares the symbol collection');

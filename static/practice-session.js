@@ -12,8 +12,10 @@ class PracticeSession {
   }
 
   get last() {
-    return this.index ? this.data.candles[this.index - 1] : this.data.context.at(-1);
+    return this.index>0 ? this.data.candles[this.index - 1] : this.data.context.at(this.index-1);
   }
+
+  get canPrevious(){return this.history.length>0||this.data.context.length+this.index>1;}
 
   get finished() {
     return this.index >= this.data.candles.length;
@@ -34,8 +36,8 @@ class PracticeSession {
 
   step() {
     if (this.finished) return;
-    this.history.push({pending:this.pending&&{...this.pending},position:this.position&&{...this.position},trades:this.trades.length,message:this.message});
-    const bar = this.data.candles[this.index++];
+    this.history.push({index:this.index,pending:this.pending&&{...this.pending},position:this.position&&{...this.position},trades:this.trades.length,message:this.message});
+    const bar = this.index<0?this.data.context.at(this.index++):this.data.candles[this.index++];
     this.message = '';
     if (this.pending) {
       const {direction, stop, target} = this.pending;
@@ -60,8 +62,12 @@ class PracticeSession {
 
   previous() {
     const snapshot=this.history.pop();
-    if(!snapshot)return;
-    this.index--;
+    if(!snapshot){
+      if(!this.canPrevious)return;
+      this.index--;this.pending=null;this.position=null;this.trades=[];this.message='';
+      return this.last;
+    }
+    this.index=snapshot.index;
     this.pending=snapshot.pending;
     this.position=snapshot.position;
     this.trades.length=snapshot.trades;

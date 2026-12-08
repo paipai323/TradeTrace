@@ -22,7 +22,7 @@ async function run() {
     const context=await browser.newContext({viewport:{width:1440,height:1000},hasTouch:true}), page=await context.newPage(), errors=[], requests=[], loads=[];
     page.on('pageerror',e=>{errors.push(e.message);console.error('PAGE ERROR:',e.stack||e.message);});
     page.on('request',r=>{if(r.method()==='POST')requests.push(new URL(r.url()).pathname);});
-    let hold=false, release;
+    let hold=false, release,contextCount=150;
     const olderLoads=[];let olderPages=0,holdOlder=false,releaseOlder,notifyOlder;
     const expectOlder=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Panning left did not load earlier history')),5000);notifyOlder=()=>{clearTimeout(timer);notifyOlder=null;resolve();};});
     await page.addInitScript(()=>{
@@ -39,7 +39,7 @@ async function run() {
     });
     await page.route('**/terminal.js',async route=>{
       const source=fs.readFileSync(path.join(root,'static/terminal.js'),'utf8');
-      await route.fulfill({contentType:'text/javascript',body:source.replace('    const line=(name,color','    window.__replayTest={chart,main,selected:()=>currentDrawings()[selectedDrawing]};\n    const line=(name,color')});
+      await route.fulfill({contentType:'text/javascript',body:source.replace('    const line=(name,color','    window.__replayTest={chart,main,selected:()=>currentDrawings()[selectedDrawing],drawings:()=>currentDrawings(),session:()=>replaySession,step:stepReplay};\n    const line=(name,color')});
     });
     await page.route('**/api/practice/history', async route=>{
       const body=route.request().postDataJSON();loads.push(body);
@@ -47,8 +47,14 @@ async function run() {
       const step=body.timeframe==='M15'?900:300, base=Math.floor(body.start/step)*step;
       const bar=(time,close=1.103)=>({time,open:1.103,high:1.1031,low:1.1029,close,volume:100});
       await route.fulfill({json:{symbol:body.symbol,timeframe:body.timeframe,digits:5,
-        context:Array.from({length:150},(_,i)=>bar(base-(150-i)*step)),
+        context:Array.from({length:contextCount},(_,i)=>bar(base-(contextCount-i)*step)),
         candles:Array.from({length:30},(_,i)=>bar(base+i*step,1.103+i*.000001))}});
+    });
+    let nextPages=0,holdNext=false,releaseNext,notifyNext;
+    await page.route('**/api/practice/next',async route=>{
+      const body=route.request().postDataJSON(),step=body.timeframe==='M15'?900:300,count=++nextPages===1?300:2;
+      if(holdNext){holdNext=false;await new Promise(resolve=>{releaseNext=resolve;notifyNext();});}
+      await route.fulfill({json:{...body,next:body.after+count*step,exhausted:nextPages>=2,candles:Array.from({length:count},(_,i)=>({time:body.after+(i+1)*step,open:1.103,high:1.1031,low:1.1029,close:1.103,volume:100}))}});
     });
     await page.goto(url);await page.locator('#nav-terminal').click();
     await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('EURUSD'));
@@ -107,12 +113,18 @@ async function run() {
     assert.equal(loads[0].start,pickedTime,'Replay starts at the clicked candle');
     assert.ok(await page.evaluate(time=>window.__replayTest.main.data().every(b=>b.time<time),pickedTime),'Selected candle and later bars stay hidden');
     assert.match(await page.locator('#terminal-feed').textContent(),/Replay/);
+    assert.match(await page.locator('#terminal-equity').textContent(),/^Last live equity/,'Replay clearly labels the last live account value');
     assert.equal(await page.locator('#terminal-setup-sidebar').isVisible(),false);
     assert.equal(await page.locator('[data-no-wick-alerts-open]:visible').count(),0,'Live alert launchers are hidden in replay');
     assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),150,'Future candles are absent from the chart');
     const startClock=await page.locator('#terminal-quote-time').textContent(),batchView=await readViewport();
-    assert.equal(await page.locator('#terminal-replay-previous').isDisabled(),true,'Previous stops at the replay start');
+    assert.equal(await page.locator('#terminal-replay-previous').isDisabled(),false,'Previous is available immediately after selecting a start');
     await page.locator('#terminal-replay-bars').fill('5');await page.locator('#terminal-replay-bars').press('Tab');
+    await page.locator('#terminal-replay-previous').click();
+    assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),145,'Previous immediately hides earlier context candles');
+    assertViewport(batchView,await readViewport(),'Previous before selected start');
+    await page.locator('#terminal-replay-step').click();
+    assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),150,'Forward returns to selected start');
     await page.locator('#terminal-replay-step').click();
     assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),155,'Bars per click advances five candles');
     assertViewport(batchView,await readViewport(),'Batch next');
@@ -125,13 +137,23 @@ async function run() {
     assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),180,'Batch stops at the end of history');
     assert.equal(await page.locator('#terminal-replay-previous').isDisabled(),false,'Can rewind from the end');
     await page.locator('#terminal-replay-previous').click();
-    assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),150,'Batch rewind stops at the start');
+    assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),80,'Batch rewind continues before the selected start');
+    await page.locator('#terminal-replay-bars').fill('70');await page.locator('#terminal-replay-bars').press('Tab');
+    await page.locator('#terminal-replay-step').click();assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),150);
     await page.locator('#terminal-replay-bars').fill('1');await page.locator('#terminal-replay-bars').press('Tab');
     const liveReads=requests.filter(p=>p==='/api/terminal/market').length;
     await page.waitForTimeout(2200);
     assert.equal(requests.filter(p=>p==='/api/terminal/market').length,liveReads,'Live polling pauses during replay');
     const startRequests=requests.length;
     await place('long-position');
+    const beforeArrowDrawing=await page.evaluate(()=>window.__replayTest.selected());
+    await chart.focus();await page.keyboard.press('ArrowUp');
+    const afterArrowDrawing=await page.evaluate(()=>window.__replayTest.selected());
+    for(const anchor of ['a','b','c'])assert.ok(Math.abs(afterArrowDrawing[anchor].price-beforeArrowDrawing[anchor].price-.0001)<1e-10,'Arrow moves every position level together');
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await page.evaluate(()=>window.__replayTest.selected()),undefined,'Undo deselects the moved drawing');
+    // Select the restored drawing again for the existing handle checks.
+    await page.locator('#terminal-chart').click({position:{x:(await chart.boundingBox()).width*.6,y:(await chart.boundingBox()).height*.4}});
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.ok(await page.evaluate(()=>window.__drawingLabels.some(t=>/^Stop: .*pips/.test(t))),'Selected measurement shows pip distance');
     await page.evaluate(()=>{window.__positionForLabels=structuredClone(window.__replayTest.selected());});
@@ -145,6 +167,11 @@ async function run() {
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     const oldStop=Number(await page.locator('#terminal-plan-stop').inputValue());
     const stopHandle=await page.evaluate(()=>{const {chart,main,selected}=window.__replayTest,item=selected(),box=document.querySelector('#terminal-chart').getBoundingClientRect();return{x:box.x+window.TerminalAnalysis.timeToCoordinate(main.data(),item.a.time,300,i=>chart.timeScale().logicalToCoordinate(i)),y:box.y+main.priceToCoordinate(item.c.price)};});
+    const pointBefore=await page.evaluate(()=>window.__replayTest.selected());
+    await page.mouse.click(stopHandle.x,stopHandle.y);await page.keyboard.press('ArrowDown');
+    const pointAfter=await page.evaluate(()=>window.__replayTest.selected());
+    assert.deepEqual(pointAfter.a,pointBefore.a,'Focusing stop handle leaves entry unchanged');assert.deepEqual(pointAfter.b,pointBefore.b,'Focusing stop handle leaves target unchanged');assert.ok(Math.abs(pointAfter.c.price-pointBefore.c.price+.0001)<1e-10);
+    await page.keyboard.press('ArrowUp');
     await page.mouse.move(stopHandle.x,stopHandle.y);
     await page.mouse.down();await page.evaluate(()=>{window.__drawingLabels=[];});await page.mouse.move(stopHandle.x,stopHandle.y+20,{steps:8});
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -211,12 +238,29 @@ async function run() {
     const originalStart=await page.locator('#terminal-replay-start').inputValue();
     await page.locator('#terminal-replay-start').fill('2025-01-02T10:00');await page.locator('#terminal-replay-start').dispatchEvent('change');
     assert.equal(await page.locator('#terminal-replay-start').inputValue(),originalStart,'Cancelled reset restores selector');
+    await place('long-position');await place('short-position');
+    const timeframeDrawings=await page.evaluate(()=>window.__replayTest.drawings());
+    assert.ok(timeframeDrawings.some(d=>d.type==='long-position')&&timeframeDrawings.some(d=>d.type==='short-position'));
     page.once('dialog',d=>d.accept());
     const previousLoad=loads.at(-1);
     await page.locator('#terminal-timeframe').selectOption('M15',{force:true});
     await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('15m')&&!document.querySelector('#terminal-replay-step').disabled);
     assert.ok(loads.at(-1).start>=previousLoad.start,'Timeframe reload preserves revealed clock');
     assert.equal(loads.at(-1).timeframe,'M15');
+    assert.deepEqual(await page.evaluate(()=>window.__replayTest.drawings()),timeframeDrawings,'Replay timeframe changes preserve drawing anchors and levels');
+    await page.locator('#terminal-timeframe').selectOption('M5',{force:true});
+    await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('5m')&&!document.querySelector('#terminal-replay-step').disabled);
+    assert.deepEqual(await page.evaluate(()=>window.__replayTest.drawings()),timeframeDrawings,'Switching back preserves replay drawings too');
+    holdNext=true;const nextStarted=new Promise(resolve=>notifyNext=resolve);
+    await page.evaluate(()=>{const t=window.__replayTest,s=t.session();window.__batchSession=s;s.data.exhausted=false;s.queue('Long',null,null);window.__batchAdvance=t.step(331);});
+    await nextStarted;
+    await page.evaluate(()=>{const {chart,main}=window.__replayTest,range=chart.timeScale().getVisibleLogicalRange(),price=main.priceScale().getVisibleRange();chart.timeScale().setVisibleLogicalRange({from:range.from-5,to:range.to-5});main.priceScale().setVisibleRange({from:price.from-.0001,to:price.to+.0001});});
+    const continuationView=await readViewport();releaseNext();await page.evaluate(()=>window.__batchAdvance);
+    assert.equal(nextPages,2,'Replay fetches subsequent pages automatically');
+    assert.deepEqual(await page.evaluate(()=>({same:window.__batchSession===window.__replayTest.session(),index:window.__replayTest.session().index,history:window.__replayTest.session().history.length,position:window.__replayTest.session().position.side})),{same:true,index:331,history:331,position:'Long'});
+    assert.deepEqual(await page.evaluate(()=>window.__replayTest.drawings()),timeframeDrawings,'Loading more preserves drawings');
+    assertViewport(continuationView,await readViewport(),'Loading more replay candles');
+    page.once('dialog',d=>d.accept());
     hold=true;
     await page.locator('#terminal-replay-start').evaluate(n=>{n.value='2025-01-03T10:00';n.dispatchEvent(new Event('change'));});
     await page.waitForFunction(()=>document.querySelector('#terminal-replay-notice').textContent.includes('Loading'));
@@ -224,6 +268,7 @@ async function run() {
     await page.locator('#terminal-timeframe').selectOption('M5',{force:true});
     await page.waitForFunction(()=>document.querySelector('#terminal-chart-title').textContent.includes('5m')&&!document.querySelector('#terminal-replay-step').disabled);
     assert.equal(loads.at(-1).start,intendedClock,'A timeframe change during loading preserves the newly requested date');
+    assert.deepEqual(await page.evaluate(()=>window.__replayTest.drawings()),[],'Starting a new replay still clears the previous drawings');
     release();await page.waitForTimeout(100);
     hold=true;
     await page.locator('#terminal-symbol').selectOption('GBPUSD');
@@ -308,6 +353,23 @@ async function run() {
     await page.waitForFunction(()=>document.querySelector('#terminal-feed').textContent.includes('connected'));
     assert.equal(await page.locator('#terminal-pane').evaluate(n=>n.classList.contains('is-replay')),false,'Escape from initial selection returns to Live');
     assert.equal(loads.length,beforeCancel,'Cancelling initial selection does not request history');
+    // Crossing the oldest loaded candle fetches more without reverting a user's newer viewport.
+    contextCount=2;
+    await page.locator('#terminal-practice').click();
+    await page.locator('#terminal-replay-start').evaluate(n=>{n.value='2010-01-04T10:00';n.dispatchEvent(new Event('change'));});
+    await page.waitForFunction(()=>!document.querySelector('#terminal-replay-step').disabled);
+    await page.evaluate(()=>window.__replayTest.chart.timeScale().setVisibleLogicalRange({from:40,to:100}));
+    await page.locator('#terminal-replay-bars').fill('1');await page.locator('#terminal-replay-bars').press('Tab');
+    await page.locator('#terminal-replay-previous').click();assert.equal(await page.evaluate(()=>window.__replayTest.main.data().length),1);
+    olderPages=1;holdOlder=true;const forcedEarlier=expectOlder();await page.locator('#terminal-replay-previous').click();await forcedEarlier;
+    assert.equal(await page.locator('#terminal-replay-step').isDisabled(),true,'Navigation waits for older history');
+    await page.evaluate(()=>{const {chart,main}=window.__replayTest,p=main.priceScale().getVisibleRange();chart.timeScale().setVisibleLogicalRange({from:55,to:120});main.priceScale().setVisibleRange({from:p.from-.0001,to:p.to+.0001});});
+    const whileWaiting=await readViewport();releaseOlder();
+    await page.waitForFunction(()=>window.__replayTest.main.data().length===150);
+    const afterForced=await readViewport();assert.ok(afterForced.range.from-whileWaiting.range.from>=148-.1&&afterForced.range.from-whileWaiting.range.from<=150+.1,'Previous preserves the reply-time viewport within the chart library two-bar edge clamp');
+    assert.ok(Math.abs((afterForced.range.to-afterForced.range.from)-(whileWaiting.range.to-whileWaiting.range.from))<.1,'Previous retains zoom changes made while fetching');
+    assert.deepEqual(afterForced.price,whileWaiting.price,'Previous preserves price scale changes made while fetching');
+    assert.match(await page.locator('#terminal-replay-progress').textContent(),/before start/);
     assert.deepEqual(errors,[]);
     console.log('Integrated replay: click-to-start marker, pan/axis exclusions, hidden future, safe reselection/cancel, toggle, auto-load, drawing trades, stale loads, mobile and live restoration passed.');
   } finally {

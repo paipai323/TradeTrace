@@ -88,4 +88,38 @@ def load_history(terminal, body):
     terminal.bridge.check()
 
     return dict(context=[_candle(row) for row in context], candles=[_candle(row) for row in future[:SESSION_BARS]],
+                exhausted=len(future)<=SESSION_BARS and end>=int(latest[0]['time']),
+                next=int(future[SESSION_BARS-1]['time']) if len(future)>SESSION_BARS else end,
                 symbol=symbol, timeframe=frame, digits=int(info.digits))
+
+
+def load_next(terminal, body):
+    """Read the next bounded page without resetting practice state."""
+    symbol, frame, after = body.get('symbol'), body.get('timeframe'), body.get('after')
+    now = int(datetime.now(timezone.utc).timestamp())
+    if not isinstance(symbol, str) or not 0 < len(symbol) <= 128:
+        raise ValueError('Choose a broker symbol.')
+    if not isinstance(frame, str) or frame not in NATIVE:
+        raise ValueError('Choose a native MT5 timeframe for practice.')
+    if type(after) is not int or not 0 < after < now:
+        raise ValueError('Choose a valid replay cursor in the past.')
+    mt, _ = terminal.connection()
+    if mt.symbol_info(symbol) is None or not mt.symbol_select(symbol, True):
+        raise ValueError('This broker symbol is unavailable.')
+    timeframe = getattr(mt, 'TIMEFRAME_' + frame)
+    latest = mt.copy_rates_from_pos(symbol, timeframe, 1, 1)
+    if latest is None or not len(latest):
+        raise ValueError('MT5 closed history is unavailable. Try again.')
+    last = int(latest[0]['time'])
+    unit, count = interval(frame)
+    end = min(last, after + int(SECONDS[unit]*count*SESSION_BARS*2) + 7*86400)
+    rows = [] if after >= last else mt.copy_rates_range(symbol, timeframe,
+        datetime.fromtimestamp(after+1, timezone.utc), datetime.fromtimestamp(end, timezone.utc))
+    if rows is None:
+        raise ValueError('More MT5 history is unavailable. Try Next again.')
+    terminal.bridge.check()
+    values = {int(row['time']): _candle(row) for row in rows if after < int(row['time']) <= last and _closed_at(row, frame) <= now}
+    candles = [values[stamp] for stamp in sorted(values)][:SESSION_BARS]
+    return dict(candles=candles, exhausted=len(values)<=SESSION_BARS and end>=last,
+                next=candles[-1]['time'] if len(values)>SESSION_BARS else max(after,end),
+                symbol=symbol, timeframe=frame)

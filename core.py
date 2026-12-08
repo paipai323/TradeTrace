@@ -275,6 +275,12 @@ class Bridge:
             for level in native:
                 trade[level] = native[level]
                 trade[level + '_source'] = 'direct MT5 position history' if native[level] else 'not set at close (direct MT5)'
+        saved = self.journal.saved_levels(self.account, self.server, trade)
+        for level, value in saved.items():
+            source = trade.get(level + '_source')
+            if level not in (native or {}) and (source in ('not recorded', 'entry order reference') or (value and source == 'trigger confirmed; exact price unavailable')):
+                trade[level] = value
+                trade[level + '_source'] = 'saved TradeTrace reference' if value else 'removed in saved TradeTrace reference'
         points = []
         replay_end = max(trade['end'], min(trade['end'] + after_minutes * 60000, int(time.time() * 1000)))
         cursor, end = utc(trade['start']), utc(replay_end)

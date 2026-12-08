@@ -11,6 +11,16 @@ test('rewind restores queued entries, open positions and closed trade history',(
   s.step();s.step();assert.equal(s.trades.length,1);assert.equal(s.trades[0].reason,'Target');
 });
 const candle = (time, open, high, low, close) => ({time, open, high, low, close});
+test('rewinds immediately into context and can trade before the selected start',()=>{
+  const s=new Session({context:[candle(1,100,101,99,100),candle(2,100,103,99,102),candle(3,102,105,101,104)],candles:[candle(4,104,106,103,105)]});
+  assert.equal(s.canPrevious,true);s.queue('Long',98,110);s.previous();
+  assert.equal(s.index,-1);assert.equal(s.last.time,2);assert.equal(s.pending,null,'Later queued actions do not move into earlier history');
+  s.queue('Long',98,110);s.step();assert.equal(s.index,0);assert.equal(s.position.entered,3);
+  s.previous();assert.equal(s.index,-1);assert.equal(s.pending.side,'Long');assert.equal(s.position,null);
+  s.previous();assert.equal(s.last.time,1);assert.equal(s.canPrevious,false);s.previous();assert.equal(s.index,-2);
+  s.data.context.unshift(candle(0,99,101,98,100));assert.equal(s.canPrevious,true);assert.equal(s.last.time,1);
+  s.previous();assert.equal(s.last.time,0);s.step();s.step();s.step();assert.equal(s.index,0);assert.equal(s.last.time,3);
+});
 function session(bars) {
   return new Session({context:[candle(1,100,101,99,100)], candles:bars});
 }

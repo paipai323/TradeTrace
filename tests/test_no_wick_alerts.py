@@ -30,6 +30,7 @@ class AlertsTests(unittest.TestCase):
  def test_no_history_alert_on_start_only_new_closed_candles(self):
   self.single();self.manager.tick();self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
   self.next(900,1200);self.manager.dispatch_once();self.assertEqual(len(self.notifier.sent),1);self.assertIn('EURUSD',self.notifier.sent[0][1]);self.assertIn('M5',self.notifier.sent[0][1])
+  event=next(e for e in self.manager.events if e['type']=='detected');self.assertEqual((event['account'],event['server'],event['terminal_data_path']),('123','Demo','C:/MT5'))
   self.manager.tick();self.manager.dispatch_once();self.assertEqual(len(self.notifier.sent),1)
  def test_real_wicks_and_dojis_do_not_notify(self):
   self.single();self.manager.tick();self.feed.low=9.99999;self.next(900,1200);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])

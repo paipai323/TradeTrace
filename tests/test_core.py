@@ -13,21 +13,35 @@ def deal(ticket, entry, side, **kw):
 
 
 class ReconstructionTests(unittest.TestCase):
+    def setUp(self):
+        # Existing synthetic bridges omit the live account server and must not open the user's journal.
+        saved = patch('journal.Journal.saved_levels', return_value={})
+        self.saved_levels = saved.start()
+        self.addCleanup(saved.stop)
     def test_automatic_history_selects_latest_80_completed_candles(self):
-        b=Bridge();b.account=123
+        b=Bridge();b.account=123;b.server='TestBroker'
         b.trades={'77':dict(id='77',symbol='EURUSD',side='BUY',start=10000000,end=10010000,entry=1.1,exit=1.11,order=2)}
         b.mt=Row(account_info=lambda:Row(login=123),symbol_select=lambda *a:True,
             history_deals_get=lambda **kw:[],history_orders_get=lambda **kw:[],COPY_TICKS_ALL=0,TIMEFRAME_M1=1,
             copy_ticks_range=lambda *a:[dict(time_msc=10000000,bid=1.1,ask=1.1001)],
             copy_rates_range=lambda *a:[dict(time=i*60,open=1.1,high=1.2,low=1,close=1.15) for i in range(120)])
         result=b.replay('77')
+        self.saved_levels.return_value = {'sl': 1.0, 'tp': 1.2}
+        recovered = b.replay('77')['trade']
+        self.assertEqual(recovered['tp'], 1.2)
+        self.assertEqual(recovered['tp_source'], 'saved TradeTrace reference')
+        for reason, level, expected in [(4, 'sl', 1.0), (5, 'tp', 1.2)]:
+            b.trades['77']['reason_code'] = reason
+            recovered = b.replay('77')['trade']
+            self.assertEqual(recovered[level], expected)
+            self.assertEqual(recovered[level + '_source'], 'saved TradeTrace reference')
         self.assertEqual(len(result['context']),80)
         self.assertEqual(result['context_start'],40*60000)
         self.assertEqual(result['context_mode'],'auto')
         self.assertEqual(b.replay('77',60)['context_mode'],'manual')
 
     def test_m5_context_uses_selected_period_and_excludes_unfinished_bar(self):
-        b=Bridge();b.account=123
+        b=Bridge();b.account=123;b.server='TestBroker'
         b.trades={'77':dict(id='77',symbol='EURUSD',side='BUY',start=750000,end=780000,entry=1.1,exit=1.11,order=2)}
         b.mt=Row(account_info=lambda:Row(login=123),symbol_select=lambda *a:True,
             history_deals_get=lambda **kw:[],history_orders_get=lambda **kw:[],COPY_TICKS_ALL=0,TIMEFRAME_M5=5,
@@ -43,7 +57,7 @@ class ReconstructionTests(unittest.TestCase):
 
     def test_saved_position_outside_loaded_dates_can_replay(self):
         b=Bridge()
-        b.account=123
+        b.account=123; b.server='TestBroker'
         b.mt=Row(account_info=lambda:Row(login=123),symbol_select=lambda *a:True,
             history_deals_get=Mock(return_value=[deal(1,0,0),deal(2,1,1,reason=5)]),
             history_orders_get=lambda **kw:[Row(sl=1.08,tp=1.12)],COPY_TICKS_ALL=0,
@@ -155,7 +169,7 @@ class ReconstructionTests(unittest.TestCase):
     def test_fresh_verification_detects_changed_net(self):
         rows = [deal(1, 0, 0), deal(2, 1, 1, reason=5, profit=12)]
         b = Bridge()
-        b.account = 1
+        b.account = 1; b.server='TestBroker'
         b.trades = {'77': closed_positions(rows)[0][0]}
         b.mt = Row(account_info=lambda: Row(login=1), history_deals_get=lambda **kw: rows)
         self.assertTrue(b.verify('77')['matches'])
@@ -195,7 +209,7 @@ class ReconstructionTests(unittest.TestCase):
 
     def test_account_change_invalidates_selection(self):
         b = Bridge()
-        b.account = 1
+        b.account = 1; b.server='TestBroker'
         b.mt = Row(account_info=lambda: Row(login=2))
         b.trades = {'77': {}}
         with self.assertRaisesRegex(ValueError, 'account changed'):
@@ -206,7 +220,7 @@ class ReconstructionTests(unittest.TestCase):
         class Tick(dict):
             pass
         b = Bridge()
-        b.account = 1
+        b.account = 1; b.server='TestBroker'
         b.trades = {'77': dict(id='77', symbol='EURUSD', side='SELL', start=1000,
             end=5000, entry=1.1, exit=1.09, order=2)}
         b.mt = Row(account_info=lambda: Row(login=1), symbol_select=lambda *a: True,
@@ -233,7 +247,7 @@ class ReconstructionTests(unittest.TestCase):
 
     def test_context_excludes_candle_containing_entry(self):
         b = Bridge()
-        b.account = 1
+        b.account = 1; b.server='TestBroker'
         b.trades = {'77': dict(id='77', symbol='EURUSD', side='BUY', start=150000,
             end=180000, entry=1.1, exit=1.11, order=2)}
         b.mt = Row(account_info=lambda: Row(login=1), symbol_select=lambda *a: True,

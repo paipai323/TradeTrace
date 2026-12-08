@@ -11,8 +11,8 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON||path.join(root,'.venv/Scr
  const post=async(route,body={})=>{const response=await context.request.post(url+'/api/'+route,{headers:{'X-Replay-Token':token},data:body});assert.equal(response.status(),200,await response.text());return response.json();};
  const waitState=async(predicate)=>{const until=Date.now()+12000;while(Date.now()<until){const value=await post('test/feed');if(predicate(value))return value;await new Promise(r=>setTimeout(r,100));}throw Error('Monitor state timeout: '+JSON.stringify(await post('test/feed')));};
 
- assert.equal(await page.locator('#terminal-quick-editor').getAttribute('open'),null,'sidebar starts compact');
- await page.locator('#terminal-builder-open').click();await page.locator('#terminal-setup-builder').waitFor();
+ assert.equal(await page.locator('#terminal-preview').isVisible(),true,'sidebar starts with a simple normal order');
+ await page.locator('#terminal-sidebar-tab-setups').click();await page.locator('#terminal-builder-open').click();await page.locator('#terminal-setup-builder').waitFor();
  assert.ok((await page.locator('#terminal-setup-builder').boundingBox()).width>900,'builder uses available desktop width');
  assert.equal(await page.locator('#terminal-builder-step-conditions').getAttribute('aria-current'),'step');
  await page.waitForFunction(()=>document.querySelector('#terminal-builder-exposure').textContent.includes('40.00 USD'));assert.match(await page.locator('#terminal-builder-exposure').textContent(),/total is incomplete/);
@@ -35,10 +35,10 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON||path.join(root,'.venv/Scr
  await page.locator('#terminal-auto-plan-stop_basis').selectOption('SIGNAL');await page.locator('#terminal-auto-plan-hold_breakout').check();
  await page.locator('#terminal-setup-builder').screenshot({path:path.join(root,'work/setup-builder-entry.png')});
  await page.locator('#terminal-builder-close').click();assert.equal(await page.locator('#terminal-auto-plan-risk').inputValue(),'0.75');assert.equal((await post('test/feed')).sent,0);
- await page.locator('#terminal-builder-open').click();await page.locator('#terminal-builder-step-entry').click();assert.equal(await page.locator('#terminal-auto-plan-stop_basis').inputValue(),'SIGNAL');assert.equal(await page.locator('#terminal-auto-plan-hold_breakout').isChecked(),true);await page.locator('#terminal-setup-new').click();await page.waitForFunction(()=>!document.querySelector('#terminal-setup-new').disabled);
+ await page.locator('#terminal-sidebar-tab-setups').click();await page.locator('#terminal-builder-open').click();await page.locator('#terminal-builder-step-entry').click();assert.equal(await page.locator('#terminal-auto-plan-stop_basis').inputValue(),'SIGNAL');assert.equal(await page.locator('#terminal-auto-plan-hold_breakout').isChecked(),true);await page.locator('#terminal-setup-new').click();await page.waitForFunction(()=>!document.querySelector('#terminal-setup-new').disabled);
  await page.locator('#terminal-condition-add').click();await page.locator('.terminal-condition-row button').filter({hasText:'Pick on chart'}).first().click();
  assert.equal(await page.locator('#terminal-setup-builder').isVisible(),false,'picking releases the chart');
- await page.locator('#terminal-chart').click({position:{x:260,y:150}});await page.locator('#terminal-builder-open').click();assert.equal(await page.locator('.terminal-condition-row').count(),1);
+ await page.locator('#terminal-chart').click({position:{x:260,y:150}});await page.locator('#terminal-sidebar-tab-setups').click();await page.locator('#terminal-builder-open').click();assert.equal(await page.locator('.terminal-condition-row').count(),1);
  await page.locator('.terminal-condition-row [data-field=level]').fill('1.104');await page.locator('#terminal-monitor-name').fill('Builder review setup');await page.locator('#terminal-monitor-name').press('Enter');
  await page.locator('#terminal-builder-next').click();await page.locator('#terminal-sl').fill('1.09');await page.locator('#terminal-tp').fill('1.12');await page.locator('#terminal-condition-action').selectOption('REVIEW');
  await page.locator('#terminal-builder-next').click();assert.equal(await page.locator('#terminal-builder-step-review').getAttribute('aria-current'),'step');
@@ -50,11 +50,11 @@ const server=spawn(process.env.TRADETRACE_TEST_PYTHON||path.join(root,'.venv/Scr
  await page.locator('#terminal-submit').waitFor();assert.equal(await page.locator('#terminal-setup-builder').isVisible(),true);assert.equal((await post('test/feed')).sent,0,'prepared review still needs explicit send');
  await page.keyboard.press('Escape');assert.equal(await page.locator('#terminal-setup-builder').isVisible(),false);
  await page.locator('#terminal-monitor-toolbar').click();await page.locator('#terminal-monitor-stop-all').click();await waitState(s=>s.state.run.phase==='stopped');await page.locator('#terminal-monitor-workspace-close').click();
- await page.locator('#terminal-quick-editor>summary').click();await page.waitForFunction(()=>document.getElementById('terminal-ticket').parentElement.id==='terminal-quick-editor-host');assert.equal(await page.locator('.terminal-condition-row [data-field=level]').inputValue(),'1.104','cached builder restores the same draft to quick editing');
- await page.locator('#terminal-builder-open').click();await page.locator('#terminal-builder-close').click();assert.equal(await page.locator('#terminal-ticket').evaluate(e=>e.parentElement.id),'terminal-quick-editor-host','an expanded quick editor gets its controls back on close');
- await page.locator('#terminal-quick-editor>summary').click();
- await page.setViewportSize({width:390,height:844});await page.locator('#terminal-toggle-ticket').click();await page.locator('#terminal-builder-open').click();
+ await page.locator('#terminal-sidebar-tab-order').click();await page.waitForFunction(()=>document.getElementById('terminal-ticket').parentElement.id==='terminal-quick-editor-host');assert.equal(await page.locator('.terminal-condition-row [data-field=level]').inputValue(),'1.104','cached builder restores the same draft to quick editing');
+ await page.locator('#terminal-sidebar-tab-setups').click();await page.locator('#terminal-builder-open').click();await page.locator('#terminal-builder-close').click();assert.equal(await page.locator('#terminal-ticket').evaluate(e=>e.parentElement.id),'terminal-quick-editor-host','an expanded quick editor gets its controls back on close');
+ await page.locator('#terminal-sidebar-tab-order').click();
+ await page.setViewportSize({width:390,height:844});await page.locator('#terminal-toggle-ticket').click();await page.locator('#terminal-sidebar-tab-setups').click();await page.locator('#terminal-builder-open').click();
  assert.ok(await page.locator('#terminal-setup-builder').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'mobile builder has no horizontal overflow');
  await page.locator('#terminal-setup-builder').screenshot({path:path.join(root,'work/setup-builder-mobile.png')});await page.locator('#terminal-builder-close').click();
- assert.deepEqual(errors,[]);console.log('Setup builder browser tests passed: compact default, three steps, advanced values, chart picking, safe navigation, review confirmation, Escape and mobile; fake broker only');
+ assert.deepEqual(errors,[]);console.log('Setup builder browser tests passed: separate Order/Setups tabs, three steps, advanced values, chart picking, safe navigation, review confirmation, Escape and mobile; fake broker only');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await browser?.close();server.kill();});

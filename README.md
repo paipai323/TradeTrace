@@ -21,6 +21,18 @@ state and flags save locally for the connected MT5 account. Quote updates keep
 open menus, keyboard focus and watchlist scroll in place. Existing watchlist limits
 and alert imports are unchanged.
 
+## Recent No Wick alerts
+
+The watchlist shows a **Recent No Wick** list and per-symbol badges with direction,
+timeframe and age. The list includes detections from the current server session
+within the last 24 hours, newest first. Click an alert to open its symbol and
+interval, even when its watchlist group is collapsed. Collapse the recent list
+when you want more watchlist space. Live alert navigation is hidden during replay.
+
+Status updates while Terminal is visible; the alert settings dialog can stay
+closed. Test messages and other-account/terminal detections are excluded. The
+list records signal detections, not confirmation that Windows displayed a banner.
+
 ## Chart replay practice
 
 In **Terminal**, choose **Replay**, move over the chart to preview the start marker,
@@ -32,7 +44,8 @@ another starting point. Practice actions pause during selection. **Escape** or
 The date picker can jump to another past session and loads history automatically.
 Use **Previous** to rewind candles and practice trades together. **Bars per click**
 sets how many candles Previous and Next move (1–100); playback speed stays separate.
-Both directions retain the chart viewport and stop at the replay boundaries.
+Both directions retain the chart viewport. Previous can move before the selected
+start, using loaded candles and fetching older broker history as needed.
 Symbol and start changes begin a new
 session, while timeframe changes continue from the revealed clock. Changing a
 session with trades asks before discarding them. Native MT5 intervals are supported.
@@ -45,7 +58,7 @@ numeric levels and lots in a dialog. Choose **Practice entry**, then **Next cand
 reference, not a limit order. You can cancel an unfilled entry or close an open
 practice trade at the last revealed close. Session results show price movement
 and R. Drawing tools and indicators remain available; indicators use revealed
-candles only. Replay starts with up to 150 context candles and 300 practice candles.
+candles only. Replay starts with up to 150 context candles and 300 practice candles. More candles load automatically as you advance, preserving drawings, practice trades and the current chart view, until MT5 has no more closed history.
 Panning toward the left edge automatically loads older closed candles in batches,
 using cached history first and then MT5. Your chart position, zoom, price scale,
 replay clock and trades stay unchanged. Loading stops when MT5 has no earlier
@@ -119,8 +132,9 @@ Demo and live accounts support execution. Reviews identify the connected account
 - Search the broker's complete symbol list and add up to 20 symbols to the
   watchlist. Viewing an additional symbol can add it to MT5 Market Watch so quotes
   are available. The default watchlist starts with visible symbols.
-- Choose **Level**, **Trend**, **Zone** or **Fib**, then click one or two chart
-  anchors. Escape cancels a pending drawing; Undo removes the last drawing; Clear
+- Choose **Zone**, press at one corner, drag to the opposite corner and release.
+  A preview follows the pointer; Escape cancels it. Level, Trend and Fib use one
+  or two chart anchors. Escape cancels a pending drawing; Undo removes the last drawing; Clear
   removes drawings for the current symbol across all intervals. Anchors can be placed between
   candles, before loaded history, or in empty space beyond the latest candle.
   Empty timeline space projects the selected candle interval; it does not invent
@@ -162,6 +176,7 @@ Demo and live accounts support execution. Reviews identify the connected account
   symbol, interval, style and indicator preset. These settings are specific to the
   browser profile and local server origin (including port); they are not included
   in SQLite journal backups and may be cleared by browser storage cleanup.
+- Right-click the live chart to add a price alert at that level. Drag its line to adjust it; cancel with its ×, right-click → Cancel alert, or the alert list. Escape cancels a drag edit.
 - Local bid-price alerts trigger once at/above or at/below their level using fresh
   broker quotes. Up to 20 alerts are supported, including symbols other than the
   current chart. Triggered alerts are highlighted in the alert list. Polling runs
@@ -689,3 +704,5 @@ The Pending orders table displays the broker-reported expiry in Bangkok time. **
 Use **Open → Close all positions**, or **Close this symbol** beside a symbol group. The review shows the account, exact tickets, lots and current combined profit. Confirmation closes only those reviewed tickets, at most once each; it never adds newly opened positions to the batch. Reviews expire after 60 seconds. Up to 50 positions per review; use symbol groups for smaller selections.
 
 The account/terminal and each position are rechecked before sending. If anything changed before execution, a fresh review is required. Mid-batch changes, partial fills and broker rejections are shown per ticket. Unknown outcomes stop the remaining sends; check MT5 and do not automatically retry. A successful close is only labelled Closed when the position is verified absent. Pending orders and monitoring setups remain active.
+
+TradeTrace keeps an account-specific local SL/TP reference history for accepted orders and amendments, plus changes observed in open positions while Terminal is connected. Replay uses the latest saved reference before close when broker levels are unavailable. Removed levels stay removed. These references are included in journal backups; changes made while TradeTrace is not observing cannot be recovered retroactively.

@@ -1,6 +1,13 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const W=require('../static/terminal-watchlist.js');
 const state=()=>W.normalize({watch:['EURUSD','GBPUSD','XAUUSD']});
+test('recent detections are scoped, fresh, deduplicated and sorted',()=>{
+  const now=100000000,connection={account:123,server:'Demo',terminal_data_path:'terminal-A'};
+  const base={type:'detected',symbol:'EURUSD',timeframe:'M15',direction:'BULL',at:now-60000,...connection};
+  const events=[base,{...base,at:now-30000},{...base,symbol:'GBPUSD',direction:'BEAR',at:now-10000},{...base,account:999},{...base,terminal_data_path:'terminal-B'},{...base,at:now-86400001},{...base,type:'test_requested'},{...base,at:now+100000}];
+  const result=W.recentAlerts(events,connection,now);assert.deepEqual(result.map(e=>e.symbol),['GBPUSD','EURUSD']);assert.equal(result[1].at,now-30000);
+  assert.equal(W.alertAge(now-60000,now),'1m ago');assert.equal(W.alertAge(now-1000,now),'just now');
+});
 
 test('migrates a flat watchlist without changing order or unrelated state',()=>{
   const s=W.normalize({watch:['EURUSD','GBPUSD','EURUSD'],drawings:{keep:true}});

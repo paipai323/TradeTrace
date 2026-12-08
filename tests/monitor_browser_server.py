@@ -63,6 +63,8 @@ class FakePower:
 power=FakePower();saved_path=os.environ.get('TRADETRACE_TEST_MONITOR_STORE')
 awake=KeepAwake(Path(saved_path).with_name('keep-awake.json') if saved_path else None,backend=power)
 terminal=FakeTerminal();server.terminal=terminal;server.condition_monitor=ConditionMonitor(terminal,server.api_lock,interval=.1,storage_path=saved_path,keep_awake=awake,resume_policy=RestartPolicy(Path(saved_path).with_name('restart-resume.json') if saved_path else None))
+# Visible-Terminal alert status polling must remain inside the synthetic broker.
+server.no_wick_alerts.feed=Row(context=lambda:dict(account=terminal.account,server='Test-Demo',terminal_data_path='C:/MT5/data',broker_connected=True,symbols=terminal.symbols()['symbols']))
 
 
 # Server strategy fixture uses the production engine against this fake terminal.

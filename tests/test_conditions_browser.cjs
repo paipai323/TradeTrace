@@ -69,7 +69,7 @@ const journalAccount=JSON.stringify(['123','Test-Demo']);
   await page.locator('#terminal-drawing-condition').click();
   assert.equal(Number(await page.locator('.terminal-condition-row [data-field=level]').inputValue()),Number(drawnLevel.toFixed(5)),'line becomes a condition at its tick-rounded price');
   assert.equal(await page.locator('.terminal-condition-row [data-field=rule]').inputValue(),'TRADED_ABOVE');
-  await page.locator('[data-drawing="rectangle"]').click();await page.locator('#terminal-chart').click({position:{x:300,y:230}});await page.locator('#terminal-chart').click({position:{x:450,y:340}});
+  await page.locator('[data-drawing="rectangle"]').click();const zoneBox=await page.locator('#terminal-chart').boundingBox();await page.mouse.move(zoneBox.x+300,zoneBox.y+230);await page.mouse.down();await page.mouse.move(zoneBox.x+450,zoneBox.y+340,{steps:6});await page.mouse.up();
   const corners=(await page.locator('#terminal-selection-values span').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.price)))).sort((a,b)=>a-b);
   await page.locator('#terminal-drawing-condition').click();
   const convertedZone=page.locator('.terminal-condition-row').last();

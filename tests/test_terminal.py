@@ -6,6 +6,26 @@ from terminal import Terminal
 
 
 class TerminalTests(unittest.TestCase):
+    def test_accepted_order_saves_protection_and_storage_failure_never_retries(self):
+        journal = Mock()
+        self.terminal.bridge.journal = journal
+        result = self.terminal.submit(self.terminal.preview(self.body))
+        self.assertTrue(result['protection_recorded'])
+        args = journal.record_levels.call_args
+        self.assertEqual(args.args, (123, 'Demo', 'EURUSD'))
+        self.assertEqual((args.kwargs['order'], args.kwargs['sl'], args.kwargs['tp']), (42, 1.09, 1.12))
+        journal.record_levels.side_effect = OSError('disk full')
+        result = self.terminal.submit(self.terminal.preview(self.body))
+        self.assertFalse(result['protection_recorded'])
+        self.assertIn('do not resend', result['protection_warning'])
+        self.assertEqual(self.mt.order_send.call_count, 2)
+
+    def test_rejected_order_does_not_save_protection(self):
+        self.terminal.bridge.journal = Mock()
+        self.mt.order_send.return_value.retcode = 10016
+        self.terminal.submit(self.terminal.preview(self.body))
+        self.terminal.bridge.journal.record_levels.assert_not_called()
+
     def setUp(self):
         self.account = Row(login=123, server='Demo', currency='USD', trade_mode=0, trade_allowed=True, trade_expert=True)
         self.mt = Mock(ACCOUNT_TRADE_MODE_DEMO=0, ORDER_FILLING_FOK=0, ORDER_FILLING_IOC=1,
@@ -76,13 +96,17 @@ class TerminalTests(unittest.TestCase):
         return position
 
     def test_position_protection_only_exact_ticket_and_profit_stops(self):
+        self.terminal.bridge.journal = Mock()
         for side,sl,tp in [(0,1.099,1.11),(1,1.101,1.09)]:
-            self.position_fixture(side)
+            position = self.position_fixture(side)
+            position.identifier = 77
             self.mt.order_send.reset_mock()
             preview=self.terminal.position_preview(dict(position='42',sl=sl,tp=tp))
             self.assertEqual(preview['request'],dict(action=6,position=42,symbol='EURUSD',sl=sl,tp=tp))
             self.mt.order_send.assert_not_called()
             self.assertEqual(self.terminal.submit(preview)['operation'],'position-sltp')
+            recorded = self.terminal.bridge.journal.record_levels.call_args.kwargs
+            self.assertEqual((recorded['position'], recorded['sl'], recorded['tp']), (77, sl, tp))
             self.mt.order_send.assert_called_once_with(preview['request'])
             with self.assertRaises(ValueError):self.terminal.submit(preview)
 
@@ -342,10 +366,22 @@ class TerminalTests(unittest.TestCase):
         info=self.mt.symbol_info.return_value;info.digits=5
         self.mt.copy_rates_from_pos.return_value=[dict(time=1000,open=1.1,high=1.2,low=1,close=1.15,tick_volume=42)]
         self.mt.positions_get.return_value=[]
+        self.terminal.bridge.journal = Mock()
         result=self.terminal.market({'symbol':'EURUSD','timeframe':'M5'})
         self.assertEqual(result['bars'],[[1000000,1.1,1.2,1,1.15,42]])
         self.assertEqual(result['tick_size'],.00001)
         self.assertTrue(result['trading_allowed'])
+        position = self.position_fixture()
+        position.identifier = 77
+        position.price_current = 1.1
+        position.profit = 1
+        position.tp = 1.12
+        self.terminal.market({'symbol':'EURUSD','timeframe':'M5'})
+        recorded = self.terminal.bridge.journal.record_levels.call_args.kwargs
+        self.assertEqual((recorded['position'], recorded['tp']), (77, 1.12))
+        position.tp = 0
+        self.terminal.market({'symbol':'EURUSD','timeframe':'M5'})
+        self.assertEqual(self.terminal.bridge.journal.record_levels.call_args.kwargs['tp'], 0)
         self.account.trade_expert=False
         self.assertFalse(self.terminal.market({'symbol':'EURUSD','timeframe':'M5'})['trading_allowed'])
         self.account.trade_expert=True

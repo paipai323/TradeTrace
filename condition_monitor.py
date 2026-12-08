@@ -73,7 +73,7 @@ class ConditionRun:
         if source is not None:
             if not isinstance(source,dict) or set(source)!={'id','name','kind','version'} or source.get('kind') not in ('starter','personal') or any(not isinstance(source.get(key),str) or not 1<=len(source[key])<=100 for key in ('id','name')) or type(source.get('version')) is not int or not 1<=source['version']<=1000000:raise ValueError('Invalid template identity.')
         action=settings.get('action');ticket=settings.get('ticket') or {};plan=settings.get('autoPlan') or {'enabled':False}
-        if action not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO','AUTO_1','AUTO_05'):raise ValueError('Choose a valid execution mode and sizing.')
+        if action not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO_25','AUTO','AUTO_1','AUTO_05'):raise ValueError('Choose a valid execution mode and sizing.')
         if not isinstance(ticket,dict) or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Choose a valid order ticket.')
         try:timeout=float(settings.get('timeout'));gap=float(settings.get('gap'))
         except (TypeError,ValueError):raise ValueError('Invalid timing settings.')
@@ -538,7 +538,7 @@ class ConditionMonitor:
                 rid=record['id'];settings=copy.deepcopy(record['settings']);ticket=settings['ticket']
                 if settings.get('executor')=='EA' and not record.get('history'):continue
                 if not isinstance(rid,str) or len(rid)!=32 or any(char not in '0123456789abcdef' for char in rid) or rid in self.runners:raise ValueError('Invalid saved identifier.')
-                if settings.get('action') not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO','AUTO_1','AUTO_05') or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Invalid saved execution settings.')
+                if settings.get('action') not in ('ALERT','REVIEW','AUTO') or settings.get('sizing') not in ('MANUAL','AUTO_25','AUTO','AUTO_1','AUTO_05') or ticket.get('side') not in ('BUY','SELL') or ticket.get('order-kind') not in ('MARKET','PENDING'):raise ValueError('Invalid saved execution settings.')
                 if not all(isinstance(record.get(key),str) and record[key] for key in ('account','server','symbol')):raise ValueError('Missing saved account or symbol.')
                 if not isinstance(record.get('demo'),bool) or not isinstance(record.get('name',''),str) or len(record.get('name',''))>80 or not isinstance(record.get('group',''),str) or len(record.get('group',''))>60 or record.get('group_policy','ALL') not in ('ALL','FIRST_ENTRY'):raise ValueError('Invalid saved metadata.')
                 timeout=float(settings['timeout']);gap=float(settings['gap'])

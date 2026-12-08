@@ -2,6 +2,13 @@
 ((root)=>{
   'use strict';
   const colors={red:'#ed6a79',orange:'#efa85e',yellow:'#e6ca66',green:'#70cda8',blue:'#78a7ff',purple:'#b596ed'};
+  function recentAlerts(events,connection,now=Date.now()){
+    if(!connection?.account||!connection?.server)return [];
+    const seen=new Set();
+    return (Array.isArray(events)?events:[]).filter(e=>e&&e.type==='detected'&&typeof e.symbol==='string'&&e.symbol&&/^(MN|M|H|D|W|S)[1-9][0-9]*$/.test(e.timeframe)&&['BULL','BEAR'].includes(e.direction)&&Number.isFinite(e.at)&&now-e.at>=-5000&&now-e.at<=86400000&&String(e.account)===String(connection.account)&&e.server===connection.server&&e.terminal_data_path===connection.terminal_data_path)
+      .sort((a,b)=>b.at-a.at).filter(e=>{const key=JSON.stringify([e.symbol,e.timeframe,e.direction]);if(seen.has(key))return false;seen.add(key);return true;});
+  }
+  function alertAge(at,now=Date.now()){const minutes=Math.max(0,Math.floor((now-at)/60000));return minutes<1?'just now':minutes<60?minutes+'m ago':Math.floor(minutes/60)+'h ago';}
   const record=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
   function normalize(state){
     state.watch=[...new Set((Array.isArray(state.watch)?state.watch:[]).filter(s=>typeof s==='string'&&s.length>0&&s.length<=128))].slice(0,20);
@@ -179,9 +186,9 @@
           for(const symbol of members){
             const row=node('div','','terminal-watch-row');row.dataset.watchSymbol=symbol;row.draggable=true;row.title='Drag to reorder or move to another group';
             const flag=button('⚐','Flag '+symbol,()=>this.flagMenu(symbol,flag),'terminal-watch-flag');flag.dataset.watchFlag=symbol;flag.setAttribute('aria-haspopup','menu');
-            const select=button('','Select '+symbol,()=>this.onSelect(symbol),'terminal-watch-symbol');select.dataset.watchSelect=symbol;const price=node('small','—');price.dataset.watchPrice='';select.append(node('strong',symbol),price);
+            const select=button('','Select '+symbol,()=>this.onSelect(symbol),'terminal-watch-symbol');select.dataset.watchSelect=symbol;const price=node('small','—'),alert=node('span','','terminal-watch-alert');alert.hidden=true;alert.dataset.watchAlert=symbol;price.dataset.watchPrice='';select.append(node('strong',symbol),price,alert);
             const more=button('⋯','Actions for '+symbol,()=>this.symbolMenu(symbol,more),'terminal-watch-more');more.dataset.watchMore=symbol;more.setAttribute('aria-haspopup','menu');
-            row.append(flag,select,more);row.ondragstart=event=>this.startDrag(event,{type:'symbol',symbol});row.ondragend=()=>this.finishDrag();this.dropTarget(row,g.id,symbol);body.append(row);this.rows.set(symbol,{row,flag,select,more,price});
+            row.append(flag,select,more);row.ondragstart=event=>this.startDrag(event,{type:'symbol',symbol});row.ondragend=()=>this.finishDrag();this.dropTarget(row,g.id,symbol);body.append(row);this.rows.set(symbol,{row,flag,select,more,price,alert});
           }
           this.dropTarget(body,g.id);section.append(body);sections.push(section);this.groups.set(g.id,{toggle,menu});
         }
@@ -193,9 +200,12 @@
         item.row.classList.toggle('active',symbol===context.selected);item.select.setAttribute('aria-current',String(symbol===context.selected));
         item.flag.dataset.flag=flag;item.flag.textContent=flag?'⚑':'⚐';item.flag.style.color=colors[flag]||'';item.flag.title=flag?symbol+' · '+flag+' flag':'Flag '+symbol;item.flag.setAttribute('aria-label','Flag '+symbol+': '+(flag||'no flag'));
         item.price.textContent=!context.replay&&Number.isFinite(quote?.bid)?Number(quote.bid).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:8}):'—';
+        const recent=!context.replay&&context.recentAlerts?.find(e=>e.symbol===symbol);
+        item.alert.hidden=!recent;
+        if(recent){item.alert.dataset.direction=recent.direction;item.alert.textContent=(recent.direction==='BULL'?'↑ ':'↓ ')+recent.timeframe+' · '+alertAge(recent.at);item.alert.title='No Wick · '+(recent.direction==='BULL'?'Bullish':'Bearish')+' · '+new Date(recent.at).toLocaleString();}
       }
     }
   }
-  const api={colors,normalize,addGroup,renameGroup,deleteGroup,moveGroup,toggleGroup,moveSymbol,shiftSymbol,setFlag,removeSymbol,mount:(host,options)=>new Watchlist(host,options)};
+  const api={colors,recentAlerts,alertAge,normalize,addGroup,renameGroup,deleteGroup,moveGroup,toggleGroup,moveSymbol,shiftSymbol,setFlag,removeSymbol,mount:(host,options)=>new Watchlist(host,options)};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.TerminalWatchlist=api;
 })(globalThis);

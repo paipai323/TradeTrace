@@ -138,7 +138,7 @@ class NoWickAlerts:
     if direction is None or pair['direction'] not in ('BOTH',direction):return
     close_utc=datetime.fromtimestamp(opened,timezone.utc);close_time=close_utc.strftime('%Y-%m-%d %H:%M UTC')+' / '+close_utc.astimezone(timezone(timedelta(hours=7))).strftime('%Y-%m-%d %H:%M Bangkok (UTC+7)');message=f"{pair['symbol']} · {pair['timeframe']} · {'Bullish' if direction=='BULL' else 'Bearish'} No Wick · closed {close_time}"
     if len(self.queue)>=100:self._event('dropped','Notification queue full.',symbol=pair['symbol'],timeframe=pair['timeframe']);return
-    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed)
+    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
    except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
    except Exception as error:pair.update(closed=0,forming=0,observed=None,state=str(error))
  def dispatch_once(self):

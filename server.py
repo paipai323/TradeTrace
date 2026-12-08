@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from core import Bridge, running_terminals
 from terminal import Terminal
-from chart_practice import load_history as practice_history, load_earlier as practice_earlier
+from chart_practice import load_history as practice_history, load_earlier as practice_earlier, load_next as practice_next
 from backtest import Backtests
 from ea_bridge import EABridge
 from strategy_bridge import Strategies
@@ -222,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = practice_history(terminal, body)
             elif self.path == '/api/practice/earlier':
                 result = practice_earlier(terminal, body)
+            elif self.path == '/api/practice/next':
+                result = practice_next(terminal, body)
             elif self.path == '/api/terminal/market':
                 result = terminal.market(body)
             elif self.path == '/api/terminal/earlier':

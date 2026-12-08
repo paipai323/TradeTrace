@@ -103,6 +103,7 @@
   const key=JSON.stringify([value.connection?.account,value.connection?.server,value.connection?.terminal_data_path]);const identityKnown=!!value.connection?.account,accountChanged=identityKnown&&accountKey&&key!==accountKey;snapshot=value;
   if(!draft||identityKnown&&key!==accountKey){draft=structuredClone(value.config);if(identityKnown)accountKey=key;dirty=false;renderDraft();if(accountChanged)el('message').textContent='Account or terminal changed. Loaded its own saved draft; no monitoring started.';}
   browserSound.consume(identityKnown?key:null,value.state.events);
+  document.dispatchEvent(new CustomEvent('tradetrace:no-wick-status',{detail:{connection:value.connection,events:value.state.events||[],available:true}}));
   const phone=value.telegram;el('telegram-status').textContent=phone?.message||'Not connected';if(document.activeElement!==el('telegram-chat')&&!el('telegram-chat').value)el('telegram-chat').value=phone?.chat_id||'';const c=value.connection,state=value.state;el('connection').textContent=(c.account?`${c.account} · ${c.server} · `:'')+c.message+(value.warning?' '+value.warning:'');
   let message=`Server state: ${state.phase}. ${state.message||''}`;
 
@@ -110,7 +111,7 @@
   const native=el('native');native.replaceChildren(...(state.pairs||[]).map(pair=>node('p',`${pair.symbol} · ${pair.timeframe} · ${labels[pair.direction]||pair.direction} · ${pair.state}`)));if(!state.pairs?.length)native.append(node('p','No active alert settings in this server session.'));
   const events=JSON.stringify(state.events||[]);if(events!==eventsKey){eventsKey=events;el('events').replaceChildren(...[...(state.events||[])].reverse().map(event=>{const row=node('article');row.append(node('strong',new Date(event.at).toLocaleString()+' · '+event.type),node('p',event.message));return row;}));if(!state.events?.length)el('events').append(node('p','No recent desktop alerts.'));}controls();
  }
- async function load(){if(polling||busy)return;polling=true;try{render(await api('status'));}catch(error){renderStatus(snapshot,true);el('connection').textContent='Status unavailable: '+error.message+'. The server may still be monitoring; check the connection.';if(snapshot)snapshot.connection.connected=false;controls();}finally{polling=false;}}
+ async function load(){if(polling||busy)return;polling=true;try{render(await api('status'));}catch(error){document.dispatchEvent(new CustomEvent('tradetrace:no-wick-status',{detail:{available:false}}));renderStatus(snapshot,true);el('connection').textContent='Status unavailable: '+error.message+'. The server may still be monitoring; check the connection.';if(snapshot)snapshot.connection.connected=false;controls();}finally{polling=false;}}
  async function action(name){if(busy||!snapshot)return;busy=true;controls();el('message').textContent=name==='save'?'Saving draft…':'Applying '+name+'…';try{const result=await api(name,{...identity(),config:config()});if(name==='save'||name==='start')dirty=false;render(result);el('message').textContent=name==='save'?'Draft saved. Active MT5 settings were not changed.':name==='test'?'Notification test queued. Check your selected channels and recent results.':'Server settings applied.';}catch(error){el('message').textContent=error.message;}finally{busy=false;controls();}}
  function addSymbols(names){const known=new Set(snapshot?.symbols||[]),add=[...new Set(names)].filter(name=>known.has(name)&&!draft.symbols.some(row=>row.symbol===name));if(draft.symbols.length+add.length>30){el('message').textContent='Maximum 30 symbols. Remove a row before adding more.';return;}for(const symbol of add)draft.symbols.push({symbol,mode:'shared'});if(!add.length)el('message').textContent='No additional valid broker symbols to add.';dirty=true;renderRows();controls();}
  el('search').oninput=()=>{const search=el('search').value.trim().toLowerCase();el('search-results').replaceChildren();if(!search||!draft)return;for(const symbol of snapshot.symbols.filter(symbol=>symbol.toLowerCase().includes(search)&&!draft.symbols.some(row=>row.symbol===symbol)).slice(0,25)){const button=node('button',symbol);button.type='button';button.onclick=()=>{addSymbols([symbol]);el('search').value='';el('search-results').replaceChildren();};el('search-results').append(button);}};
@@ -129,6 +130,6 @@
  for(const name of ['find','save','test','forget'])el('telegram-'+name).onclick=()=>phoneAction(name);
  dialog.addEventListener('close',()=>{el('telegram-token').value='';el('telegram-chats').replaceChildren();});
  el('close').onclick=()=>dialog.close();dialog.addEventListener('cancel',()=>{});
- setInterval(()=>{if(dialog.open||browserSound.enabled)load();},3000);
+ setInterval(()=>{if(dialog.open||browserSound.enabled||(!document.hidden&&!document.getElementById('terminal-pane').hidden))load();},3000);
  if(browserSound.enabled)load();
 })();

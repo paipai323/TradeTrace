@@ -372,7 +372,7 @@ function conditionEntryCard(item){
   const metrics=element('dl');metrics.className='journal-setup-metrics';
   const metric=(label,value)=>{const box=element('div');box.append(element('dt',label),element('dd',value));metrics.append(box);};
   metric(filled?'Reported entry':'Requested entry',number(filled?result.price:request.price));metric('Stop loss',request.sl?number(request.sl):'Not set');metric('Take profit',request.tp?number(request.tp):'Not set');metric('Lots',number(filled?result.volume:request.volume));
-  metric('Equity risk',plan?number(plan.risk_percent)+'%':setup.settings?.autoPlan?.enabled?number(setup.settings.autoPlan.risk)+'%':({AUTO:'2%',AUTO_1:'1%',AUTO_05:'0.5%'}[setup.settings?.sizing]||'Fixed lots'));
+  metric('Equity risk',plan?number(plan.risk_percent)+'%':setup.settings?.autoPlan?.enabled?number(setup.settings.autoPlan.risk)+'%':({AUTO_25:'2.5%',AUTO:'2%',AUTO_1:'1%',AUTO_05:'0.5%'}[setup.settings?.sizing]||'Fixed lots'));
   if(plan){metric('Modeled risk',money(plan.modeled_loss)+' '+(plan.currency||''));metric('Modeled reward',money(plan.modeled_reward)+' '+(plan.currency||''));metric('Planned reward / risk',number(plan.rr)+'R');}
   card.append(metrics);
   card.append(element('h4',filled?'Why this entry opened':'Entry conditions'));

@@ -1,0 +1,5 @@
+# Recent No Wick alerts
+
+User selected both a recent list and watchlist badges. Display up to eight latest distinct symbol/timeframe/direction detections from the last 24 hours above watchlist search, newest first; show symbol, timeframe, bullish/bearish direction and relative age. Clicking an item selects its broker symbol and interval atomically. Watchlist rows show their latest matching detection, without changing groups/order/flags or quote-safe focus.
+
+Use existing read-only No Wick status polling while Terminal is visible, including when the settings dialog is closed. Tag server detections with account/server/terminal identity and filter against the current status connection and Terminal account. Ignore test/delivery/system events and old detections, and do not claim OS notification delivery. History is the existing bounded server-session event log. Hide live alert navigation/badges in replay. Preserve list nodes and watchlist focus between polls. No monitoring start or settings writes.

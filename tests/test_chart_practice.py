@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from chart_practice import load_history, load_earlier
+from chart_practice import load_history, load_earlier, load_next
 
 
 def bar(t):
@@ -13,6 +13,32 @@ def bar(t):
 
 
 class PracticeHistoryTests(unittest.TestCase):
+    def test_next_batch_excludes_cursor_and_reports_end(self):
+        result = load_next(self.terminal, dict(symbol='EURUSD', timeframe='M5', after=900))
+        self.assertEqual([b['time'] for b in result['candles']], [1200])
+        self.assertTrue(result['exhausted'])
+        self.assertEqual(result['next'], 1200)
+        self.mt.order_send.assert_not_called()
+
+    def test_next_batch_is_bounded_and_cursor_does_not_skip_remaining_bars(self):
+        self.mt.copy_rates_from_pos.return_value = [bar(1000000)]
+        self.mt.copy_rates_range.return_value = [bar(900+i*300) for i in range(302)]
+        result = load_next(self.terminal, dict(symbol='EURUSD', timeframe='M5', after=900))
+        self.assertEqual(len(result['candles']), 300)
+        self.assertFalse(result['exhausted'])
+        self.assertEqual(result['next'], result['candles'][-1]['time'])
+        self.assertEqual(result['candles'][0]['time'], 1200)
+
+    def test_next_empty_history_gap_can_continue_and_unavailable_is_retryable(self):
+        self.mt.copy_rates_from_pos.return_value = [bar(10000000)]
+        self.mt.copy_rates_range.return_value = []
+        result = load_next(self.terminal, dict(symbol='EURUSD', timeframe='M5', after=900))
+        self.assertFalse(result['exhausted'])
+        self.assertGreater(result['next'], 900)
+        self.mt.copy_rates_range.return_value = None
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            load_next(self.terminal, dict(symbol='EURUSD', timeframe='M5', after=900))
+
     def setUp(self):
         self.mt = Mock(TIMEFRAME_M5=5)
         self.mt.symbol_info.return_value = SimpleNamespace(digits=5)

@@ -77,12 +77,45 @@ class Journal:
             order_ticket TEXT NOT NULL, position TEXT, created TEXT NOT NULL, payload TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS condition_entries_account ON condition_entries(account,created);
           CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY,value TEXT);
+          CREATE TABLE IF NOT EXISTS protection_levels (
+            id INTEGER PRIMARY KEY, account TEXT NOT NULL, symbol TEXT NOT NULL,
+            position TEXT NOT NULL, order_ticket TEXT NOT NULL, stamp INTEGER NOT NULL,
+            sl REAL NOT NULL, tp REAL NOT NULL);
+          CREATE INDEX IF NOT EXISTS protection_levels_lookup ON protection_levels(account,symbol,stamp);
         ''')
         try:
             with con:
                 yield con
         finally:
             con.close()
+
+    def record_levels(self, login, server, symbol, *, position='', order='', sl=0, tp=0, stamp=None):
+        """Persist accepted requests or observed position levels, including removals."""
+        sl, tp = float(sl), float(tp)
+        if not all(math.isfinite(v) and v >= 0 for v in (sl, tp)):
+            raise ValueError('Invalid protection levels.')
+        position = str(position or '')
+        order = str(order or '')
+        if not position and not order:
+            return
+        account = json.dumps([str(login), server], separators=(',', ':'))
+        stamp = int(datetime.now(timezone.utc).timestamp()*1000) if stamp is None else int(stamp)
+        with self.db() as con:
+            last = con.execute('SELECT sl,tp FROM protection_levels WHERE account=? AND symbol=? AND position=? AND order_ticket=? ORDER BY id DESC LIMIT 1',
+                               (account, symbol, position, order)).fetchone()
+            if last and (last['sl'], last['tp']) == (sl, tp):
+                return
+            con.execute('INSERT INTO protection_levels(account,symbol,position,order_ticket,stamp,sl,tp) VALUES (?,?,?,?,?,?,?)',
+                        (account, symbol, position, order, stamp, sl, tp))
+
+    def saved_levels(self, login, server, trade):
+        account = json.dumps([str(login), server], separators=(',', ':'))
+        with self.db() as con:
+            row = con.execute('''SELECT sl,tp FROM protection_levels WHERE account=? AND symbol=? AND stamp<=?
+                AND ((position<>'' AND position=?) OR (order_ticket<>'' AND order_ticket=?))
+                ORDER BY stamp DESC,id DESC LIMIT 1''',
+                (account, trade['symbol'], trade['end'], str(trade['id']), str(trade.get('entry_order') or ''))).fetchone()
+        return dict(row) if row else {}
 
     def sync(self, login, server, currency, trades, *, select_account=True):
         account = json.dumps([str(login), server], separators=(',', ':'))

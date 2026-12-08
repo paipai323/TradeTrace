@@ -151,4 +151,4 @@ class Sequence:
 
 
 def equity_risk_percent(sizing):
-    return {"AUTO":2,"AUTO_1":1,"AUTO_05":.5}.get(sizing,0)
+    return {"AUTO_25":2.5,"AUTO":2,"AUTO_1":1,"AUTO_05":.5}.get(sizing,0)
