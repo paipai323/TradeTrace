@@ -4,6 +4,24 @@ from unittest.mock import Mock
 from tests import test_terminal
 
 class PendingExpiryTests(unittest.TestCase):
+ def test_confirmed_broker_offset_uses_broker_candle_and_utc_display_deadline(self):
+  self.terminal.quote_clock.offsets[('123','Demo','EURUSD')]=7200;self.tick.time=self.now+7200;self.mt.copy_rates_from_pos.return_value=[dict(time=self.bar+7200)]
+  result=self.terminal.preview(self.body)
+  self.assertEqual(result['request']['expiration'],self.bar+7200+45*60)
+  self.assertEqual(result['expiration_utc'],self.bar+45*60)
+  self.mt.order_send.assert_not_called()
+
+ def test_shifted_broker_deadline_still_expires_at_confirmation(self):
+  self.terminal.quote_clock.offsets[('123','Demo','EURUSD')]=7200;self.tick.time=self.now+7200;self.mt.copy_rates_from_pos.return_value=[dict(time=self.bar+7200)];self.body['pending_expiry']['candles']=1
+  result=self.terminal.preview(self.body);self.now=self.bar+15*60;self.tick.time=self.now+7200
+  with self.assertRaisesRegex(ValueError,'expiry.*passed'):self.terminal.submit(result)
+  self.mt.order_send.assert_not_called()
+ def test_shifted_broker_clock_does_not_accept_stale_or_future_candles(self):
+  self.terminal.quote_clock.offsets[('123','Demo','EURUSD')]=7200;self.tick.time=self.now+7200
+  for stamp in (self.now+7200+60,self.now+7200-3600):
+   self.mt.copy_rates_from_pos.return_value=[dict(time=stamp)]
+   with self.subTest(stamp=stamp),self.assertRaisesRegex(ValueError,'candle.*stale|candle.*invalid'):self.terminal.preview(self.body)
+  self.mt.order_send.assert_not_called()
  def setUp(self):
   test_terminal.TerminalTests.setUp(self)
   self.now=int(datetime(2026,11,22,3,7,tzinfo=timezone.utc).timestamp())

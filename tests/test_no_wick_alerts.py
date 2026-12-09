@@ -3,7 +3,37 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from no_wick_alerts import NoWickAlerts, validate_config
+from no_wick_alerts import NoWickAlerts, MT5NoWickFeed, validate_config
+from unittest.mock import Mock
+from types import SimpleNamespace as Row
+
+class BrokerClockFeedTests(unittest.TestCase):
+ def test_snapshot_is_bounded_excludes_forming_and_checks_account(self):
+  terminal=Mock();mt=terminal.bridge.mt;mt.account_info.return_value=Row(login=123,server='Demo');mt.terminal_info.return_value=Row(data_path='C:/MT5',connected=True)
+  bars=[dict(time=1000+i*900,open=10,high=13,low=10,close=12) for i in range(61)];mt.copy_rates_from_pos.return_value=bars
+  feed=MT5NoWickFeed(terminal);result=feed.snapshot(dict(symbol='USDJPY',timeframe='M15'),bars[-2]['time'])
+  self.assertEqual(len(result),60);self.assertEqual(result[-1]['time'],bars[-2]['time']);self.assertEqual(mt.copy_rates_from_pos.call_args.args[-1],61)
+  mt.account_info.side_effect=[Row(login=123,server='Demo'),Row(login=456,server='Demo')]
+  with self.assertRaises(ConnectionError):feed.snapshot(dict(symbol='USDJPY',timeframe='M15'),bars[-2]['time'])
+ def test_usdjpy_1915_signal_notifies_at_close_after_clock_confirmation(self):
+  from datetime import datetime,timezone
+  from terminal import Terminal
+  now=[datetime(2026,12,8,17,29,50,tzinfo=timezone.utc).timestamp()];offset=7200
+  stamp=lambda hour,minute:int(datetime(2026,12,8,hour,minute,tzinfo=timezone.utc).timestamp())
+  mt=Mock();mt.account_info.return_value=Row(login=123,server='Demo');mt.terminal_info.return_value=Row(data_path='C:/MT5',connected=True);mt.symbols_get.return_value=[Row(name='USDJPY')];mt.symbol_info_tick.side_effect=lambda symbol:Row(time=now[0]+offset)
+  bars=[dict(time=stamp(19,0),open=160.681,high=160.734,low=160.678,close=160.717),dict(time=stamp(19,15),open=160.717,high=160.717,low=160.662,close=160.679)];mt.copy_rates_from_pos.side_effect=lambda *args:bars
+  terminal=Terminal(Row(mt=mt,check=Mock()));terminal._order_clock=lambda:now[0];timestamp=terminal.quote_clock.timestamp;terminal.quote_clock.timestamp=lambda key,raw,current:timestamp(key,raw,current,now[0])
+  with tempfile.TemporaryDirectory() as folder:
+   notifier=Notifier();manager=NoWickAlerts(MT5NoWickFeed(terminal),Path(folder)/'alerts.json',threading.RLock(),notifier=notifier,clock=lambda:now[0]);manager.start(dict(expected_account='123',expected_server='Demo',expected_terminal_data_path='C:/MT5',config=dict(shared=dict(timeframes=['M15'],direction='BOTH'),symbols=[dict(symbol='USDJPY',mode='shared')],channels=dict(desktop=True,sound=False))))
+   manager.tick();self.assertEqual(notifier.sent,[]);now[0]+=1;manager.tick();self.assertEqual(manager.pairs[0]['state'],'Monitoring new closed candles')
+   now[0]=stamp(17,30)+1;bars[:]=[bars[1],dict(time=stamp(19,30),open=160.679,high=160.731,low=160.671,close=160.722)];manager.tick();manager.dispatch_once()
+   self.assertEqual(len(notifier.sent),1);self.assertIn('Bearish No Wick',notifier.sent[0][1]);self.assertIn('2026-12-08 17:30 UTC',notifier.sent[0][1]);self.assertIn('2026-12-09 00:30 Bangkok',notifier.sent[0][1]);self.assertEqual(next(e for e in manager.events if e['type']=='detected')['candle'],stamp(19,15))
+
+ def test_feed_uses_verified_quote_clock_without_retiming_chart_candles(self):
+  terminal=Mock();mt=terminal.bridge.mt;mt.account_info.return_value=Row(login=123,server='Demo');mt.terminal_info.return_value=Row(data_path='C:/MT5',connected=True);mt.symbol_info_tick.return_value=Row(time=8200)
+  mt.copy_rates_from_pos.return_value=[dict(time=7800,open=10,high=10,low=9,close=9.5),dict(time=8100,open=9.5,high=10,low=9,close=9.7)];terminal.quote_time.return_value=1000;terminal.broker_offset.return_value=7200
+  result=MT5NoWickFeed(terminal).read(dict(symbol='USDJPY',timeframe='M15'))
+  self.assertEqual(result['quote_time'],1000);self.assertEqual(result['broker_time_offset'],7200);self.assertEqual(result['bars'][0]['time'],7800);terminal.quote_time.assert_called_once()
 
 class Feed:
  def __init__(self,clock):self.clock=clock;self.account='123';self.path='C:/MT5';self.offline=False;self.forming=900;self.closed=600;self.low=10;self.close=12
@@ -19,6 +49,45 @@ class Notifier:
  def close(self):pass
  def pump(self):pass
 class AlertsTests(unittest.TestCase):
+ def test_startup_waits_for_mt5_and_rejects_invalid_saved_settings(self):
+  self.manager.save(self.body)
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  context=self.feed.context;self.feed.context=Mock(side_effect=ConnectionError('Connect MT5 first.'))
+  other.tick();self.assertFalse(other.running);self.assertTrue(other.startup_pending)
+  self.feed.context=context;other.drafts[other._key(context())]['symbols'][0]['symbol']='MISSING'
+  other.tick();self.assertFalse(other.running);self.assertIn('Automatic No Wick start failed',other.message);self.assertFalse(other.startup_pending)
+ def test_stop_before_connection_cancels_pending_startup(self):
+  self.manager.save(self.body)
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  self.feed.offline=True;other.tick();other.stop(self.body);self.feed.offline=False;other.tick();self.assertFalse(other.running)
+ def test_startup_automatically_starts_saved_settings_without_history_alerts(self):
+  self.manager.save(self.body)
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  other.tick();self.assertTrue(other.running);self.assertEqual(len(other.pairs),3);other.dispatch_once();self.assertEqual(self.notifier.sent,[])
+ def test_startup_waits_for_broker_and_stop_cancels_automatic_start(self):
+  self.manager.save(self.body)
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  self.feed.offline=True;other.tick();self.assertFalse(other.running)
+  self.feed.offline=False;other.tick();self.assertTrue(other.running)
+  other.stop(self.body);other.tick();self.assertFalse(other.running)
+ def test_startup_does_not_use_another_accounts_settings(self):
+  self.manager.save(self.body);self.feed.account='456'
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  other.tick();self.assertFalse(other.running);self.feed.account='123';other.tick();self.assertFalse(other.running)
+ def test_broker_offset_alert_keeps_chart_anchor_and_corrects_notification_time(self):
+  original=self.feed.read
+  def shifted(pair):
+   data=original(pair);data['broker_time_offset']=7200
+   for bar in data['bars']:bar['time']+=7200
+   return data
+  self.feed.read=shifted;self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once()
+  self.assertEqual(len(self.notifier.sent),1);self.assertIn('1970-01-01 00:20 UTC',self.notifier.sent[0][1]);self.assertIn('07:20 Bangkok',self.notifier.sent[0][1]);self.assertEqual(next(e for e in self.manager.events if e['type']=='detected')['candle'],8100)
+
+ def test_normalized_but_stale_quotes_still_do_not_notify(self):
+  original=self.feed.read
+  def stale(pair):
+   data=original(pair);data['quote_time']=self.now-60;data['broker_time_offset']=7200;return data
+  self.feed.read=stale;self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
  def setUp(self):
   self.folder=tempfile.TemporaryDirectory();self.addCleanup(self.folder.cleanup);self.now=1000.;self.feed=Feed(lambda:self.now);self.notifier=Notifier();self.path=Path(self.folder.name)/'draft.json';self.manager=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now)
   self.config=dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[dict(symbol='EURUSD',mode='shared'),dict(symbol='XAUUSD',mode='custom',settings=dict(timeframes=['H1'],direction='BEAR'))],channels=dict(desktop=True,sound=True))
@@ -93,16 +162,63 @@ class AlertsTests(unittest.TestCase):
   self.manager.stop(self.body);self.assertEqual(conditions.status()['keep_awake']['needed'],0)
 
 class Phone:
- def __init__(self):self.revision=0;self.sent=[];self.configured=True;self.failure=False;self.hook=None
+ def __init__(self):self.revision=0;self.sent=[];self.photos=[];self.configured=True;self.failure=False;self.hook=None
  def status(self):return dict(configured=self.configured,chat_id='1234',message='Saved')
  def save(self,body):self.configured=True;self.revision+=1
  def forget(self):self.configured=False;self.revision+=1
- def send(self,message,revision=None):
+ def send(self,message,revision=None,photo=None):
   if self.hook:self.hook()
   if self.failure:raise ValueError('Telegram connection failed. No automatic retry.')
   if revision!=self.revision:raise ValueError('Connection changed')
-  self.sent.append(message)
+  self.sent.append(message);self.photos.append(photo)
+ def send_batch(self,items,revision=None):
+  for message,photo in items:self.send(message,revision=revision,photo=photo)
 class PhoneAlertsTests(AlertsTests):
+ def test_stop_during_photo_upload_cancels_separate_fallback_text(self):
+  from unittest.mock import patch
+  self.chart_signal();signals=self.manager.phone_queue[0]['charts'];signals.append(copy.deepcopy(signals[0]));self.phone.hook=lambda:self.manager.stop(self.body)
+  with patch('no_wick_alerts.render_chart',side_effect=[b'png',ValueError('failed')]):self.manager.dispatch_telegram_once()
+  self.now+=2;self.manager.dispatch_telegram_once();self.assertEqual(len(self.phone.sent),1)
+ def test_hundred_signal_burst_drains_in_bounded_albums_before_expiry(self):
+  self.chart_signal();signal=self.manager.phone_queue[0]['charts'][0];self.manager.phone_queue.clear()
+  self.manager.queue.extend(dict(test=False,generation=self.manager.generation,at=self.now,channels=self.config['channels'],message=signal['message'],chart=signal['chart']) for _ in range(100))
+  from unittest.mock import patch
+  with patch('no_wick_alerts.render_chart',return_value=b'png'):
+   for _ in range(13):
+    self.now+=2;self.manager.last_tick=self.now;self.manager.dispatch_once();self.manager.dispatch_telegram_once()
+  self.assertEqual(len(self.phone.sent),100);self.assertFalse(self.manager.phone_queue);self.assertFalse(self.manager.queue)
+ def chart_signal(self):
+  self.feed.snapshot=lambda pair,candle:[dict(time=candle,open=10,high=13,low=10,close=12)]
+  self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once()
+ def test_telegram_signal_includes_chart_without_holding_locks(self):
+  from unittest.mock import patch
+  from no_wick_chart import render_chart
+  def render(snapshot):
+   done=threading.Event()
+   def check():
+    with self.manager.api_lock,self.manager.lock:done.set()
+   thread=threading.Thread(target=check);thread.start();self.assertTrue(done.wait(1));thread.join();return render_chart(snapshot)
+  self.chart_signal()
+  with patch('no_wick_alerts.render_chart',side_effect=render):self.manager.dispatch_telegram_once()
+  self.assertEqual(len(self.phone.sent),1);self.assertTrue(self.phone.photos[0].startswith(b'\x89PNG'))
+ def test_batched_detections_keep_separate_matching_charts(self):
+  self.chart_signal();signals=self.manager.phone_queue[0]['charts'];item=copy.deepcopy(signals[0]);item['message']='USDJPY M15 Bearish No Wick';item['chart'].update(symbol='USDJPY',timeframe='M15',direction='BEAR');signals.append(item)
+  self.manager.dispatch_telegram_once()
+  self.assertEqual(len(self.phone.sent),2);self.assertIn('EURUSD',self.phone.sent[0]);self.assertIn('USDJPY',self.phone.sent[1]);self.assertNotEqual(*self.phone.photos)
+ def test_chart_history_failure_preserves_text_delivery(self):
+  self.feed.snapshot=Mock(side_effect=ValueError('No history'));self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once();self.manager.dispatch_telegram_once()
+  self.assertEqual(len(self.phone.sent),1);self.assertIsNone(self.phone.photos[0])
+ def test_chart_failure_keeps_text_alert(self):
+  self.chart_signal()
+  from unittest.mock import patch
+  with patch('no_wick_alerts.render_chart',side_effect=ValueError('cannot draw')):self.manager.dispatch_telegram_once()
+  self.assertEqual(len(self.phone.sent),1);self.assertIsNone(self.phone.photos[0]);self.assertIn('chart_unavailable',str(self.manager.events))
+ def test_stop_while_rendering_cancels_image_and_text(self):
+  self.chart_signal()
+  from unittest.mock import patch
+  def render(snapshot):self.manager.stop(self.body);return b'png'
+  with patch('no_wick_alerts.render_chart',side_effect=render):self.manager.dispatch_telegram_once()
+  self.assertEqual(self.phone.sent,[])
  def setUp(self):
   super().setUp();self.phone=Phone();self.manager.telegram=self.phone;self.config['channels']['telegram']=True
  def test_phone_only_channel_and_backward_compatible_desktop_config(self):

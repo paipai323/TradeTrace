@@ -41,6 +41,9 @@ class Terminal:
         stamp=self.quote_time(tick,symbol,account)
         return math.isfinite(stamp) and -5<=self._order_clock()-stamp<=30
 
+    def broker_offset(self, symbol, account):
+        return self.quote_clock.offsets.get((str(account.login),account.server,symbol),0)
+
     def connection(self, trading=False):
         self.bridge.check()
         mt = self.bridge.mt
@@ -162,7 +165,7 @@ class Terminal:
                     currency=account.currency, account=str(account.login), server=account.server,
                     demo=account.trade_mode == mt.ACCOUNT_TRADE_MODE_DEMO,
                     orders=[dict(ticket=str(o.ticket),symbol=o.symbol,type=o.type,volume=o.volume_current,
-                                 price=o.price_open,sl=o.sl,tp=o.tp,expires_at=int(getattr(o,'time_expiration',0))) for o in orders],
+                                 price=o.price_open,sl=o.sl,tp=o.tp,expires_at=int(getattr(o,'time_expiration',0)),expires_at_utc=int(getattr(o,'time_expiration',0))-self.broker_offset(o.symbol,account) if getattr(o,'time_expiration',0) else 0) for o in orders],
                     positions=[{k: str(getattr(p,k)) if k == 'ticket' else getattr(p,k) for k in fields} for p in positions])
 
     def exposure(self, body=None):
@@ -242,7 +245,7 @@ class Terminal:
             expiry=number('expiry',1,1440)
             if not expiry.is_integer():raise ValueError('Expiry must be whole minutes.')
             if not int(getattr(info,'expiration_mode',0))&4:raise ValueError('Broker does not support specified pending-order expiry for this symbol.')
-            expires_at=int(self._order_clock()+expiry*60)
+            expires_at=int(self._order_clock()+self.broker_offset(symbol,account)+expiry*60)
         adverse=entry+direction*20*info.point if entry_mode in ('MARKET','CONFIRM') else entry
         distance=direction*(adverse-stop)
         if stop<=0 or distance<=0 or direction*(entry-stop)<=0:raise ValueError('Confirmed swing and buffer do not give a valid stop beyond entry.')
@@ -263,7 +266,7 @@ class Terminal:
         if reward is None or not math.isfinite(reward) or reward<=0:raise ValueError('Broker reward calculation unavailable.')
         calculation=dict(entry=entry,modeled_entry=adverse,sl=stop,tp=target,volume=volume,risk_percent=risk_percent,
                          budget=budget,modeled_loss=modeled,modeled_reward=reward,rr=multiple,currency=account.currency,
-                         stop_swing=dict(swing),stop_basis=basis,stop_anchor=anchor,signal_candle=dict(signal) if basis=='SIGNAL' else None,hold_breakout=bool(breakout),breakout_level=body.get('retest_level') if breakout else None,buffer_ticks=buffer,expires_at=expires_at)
+                         stop_swing=dict(swing),stop_basis=basis,stop_anchor=anchor,signal_candle=dict(signal) if basis=='SIGNAL' else None,hold_breakout=bool(breakout),breakout_level=body.get('retest_level') if breakout else None,buffer_ticks=buffer,expires_at=expires_at,expires_at_utc=expires_at-self.broker_offset(symbol,account) if expires_at else None)
         setup={**(body.get('condition_setup') or {}),'automatic_plan':calculation}
         planned={**body,'condition_entry':True,'condition_risk_auto':True,'condition_risk_percent':risk_percent,
                  'condition_risk_budget':budget,'condition_breakout':breakout,'condition_min_rr':multiple,'condition_setup':setup,
@@ -338,7 +341,7 @@ class Terminal:
         return dict(account=str(account.login),server=account.server,currency=account.currency,positions=recent[:100],
                     note='Last 30 days · up to 100 closed positions · net includes commission, swap and fees. Scale-ins, partial closes and reversals are omitted.')
 
-    def manual_pending_expiry(self,mt,info,body,pending,frozen=None):
+    def manual_pending_expiry(self,mt,info,body,pending,frozen=None,clock_offset=0):
         value=body.get('pending_expiry')
         if not isinstance(value,dict) or value.get('mode') not in ('GTC','CANDLES'):raise ValueError('Choose Good till cancelled or candle expiry.')
         if value['mode']=='GTC':return None
@@ -347,7 +350,7 @@ class Terminal:
         frame=value.get('timeframe');count=value.get('candles')
         if frame not in frames or type(count) is not int or not 1<=count<=1000:raise ValueError('Choose an expiry timeframe and 1–1000 whole candles.')
         if not int(getattr(info,'expiration_mode',0))&4:raise ValueError('Broker does not support specified pending-order expiry for this symbol. Choose Good till cancelled or another symbol.')
-        now=self._order_clock()
+        now=self._order_clock()+clock_offset
         if frozen is not None:
             if type(frozen) is not int or frozen<=now:raise ValueError('Pending order expiry has passed. Review again.')
             return frozen
@@ -427,11 +430,11 @@ class Terminal:
                        type=order_type,price=price, sl=sl, tp=tp, deviation=20,
                        type_time=mt.ORDER_TIME_GTC, type_filling=mt.ORDER_FILLING_RETURN if pending else filling, comment='TradeTrace close' if position is not None else 'TradeTrace')
         if 'pending_expiry' in body:
-            expires=self.manual_pending_expiry(mt,info,body,pending,manual_expiration)
+            expires=self.manual_pending_expiry(mt,info,body,pending,manual_expiration,self.broker_offset(symbol,account))
             if expires is not None:request['type_time']=mt.ORDER_TIME_SPECIFIED;request['expiration']=expires
         if body.get('condition_expires_at') is not None:
             expires=body['condition_expires_at']
-            if not pending or not isinstance(expires,int) or expires<=self._order_clock():raise ValueError('Retest order expiry has passed. Start again.')
+            if not pending or not isinstance(expires,int) or expires<=self._order_clock()+self.broker_offset(symbol,account):raise ValueError('Retest order expiry has passed. Start again.')
             if not int(getattr(info,'expiration_mode',0))&4:raise ValueError('Broker does not support specified pending-order expiry.')
             request['type_time']=mt.ORDER_TIME_SPECIFIED;request['expiration']=expires
         if position is not None:request['position']=position
@@ -592,7 +595,7 @@ class Terminal:
             raise ValueError('Too many previews. Wait a minute.')
         key = secrets.token_urlsafe(24)
         self.previews[key] = dict(body=dict(body), request=dict(request), manual_expiration=manual_expiration, account=account.login, server=account.server, trade_mode=account.trade_mode, expires=now+60)
-        return dict(preview=key, request=request, order_kind=resolved_kind, account=str(account.login), server=account.server, demo=account.trade_mode == self.bridge.mt.ACCOUNT_TRADE_MODE_DEMO, expires_in=60)
+        return dict(preview=key, request=request, expiration_utc=request['expiration']-self.broker_offset(request['symbol'],account) if request.get('expiration') else None, order_kind=resolved_kind, account=str(account.login), server=account.server, demo=account.trade_mode == self.bridge.mt.ACCOUNT_TRADE_MODE_DEMO, expires_in=60)
 
     def submit(self, body):
         preview = self.previews.pop(str(body.get('preview', '')), None)
@@ -627,7 +630,7 @@ class Terminal:
                 pass # A failed refresh must never conceal a completed send.
         operation=preview['body'].get('operation') or ('pending' if preview['body'].get('order_kind','MARKET')!='MARKET' else 'open')
         response = dict(retcode=result.retcode, comment=result.comment, order=str(result.order), deal=str(result.deal),
-                    operation=operation,remaining_volume=remaining,expires_at=request.get('expiration'),
+                    operation=operation,remaining_volume=remaining,expires_at=request.get('expiration'),expires_at_utc=request['expiration']-self.broker_offset(request['symbol'],account) if request.get('expiration') else None,
                     price=result.price, volume=result.volume, requested_price=request.get('price'), order_type=request.get('type'),
                     message='Check MT5 positions/history for final execution status. Do not automatically retry.')
         if result.retcode in (10008,10009,10010) and operation not in ('close','cancel') and getattr(self.bridge, 'journal', None):

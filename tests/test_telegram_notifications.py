@@ -13,6 +13,24 @@ class Response:
  def __exit__(self,*args):pass
  def read(self,size):return json.dumps(self.value).encode()
 class TelegramTests(unittest.TestCase):
+ def test_album_upload_keeps_captions_with_each_photo_in_one_request(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'))
+  self.client.send_batch([('EURUSD M5',b'firstpng'),('USDJPY M15',b'secondpng')],revision=self.client.revision)
+  self.assertEqual(len(self.calls),1);request,_=self.calls[0];self.assertTrue(request.full_url.endswith('/sendMediaGroup'));self.assertIn(b'attach://chart0',request.data);self.assertIn(b'attach://chart1',request.data);self.assertIn(b'EURUSD M5',request.data);self.assertIn(b'USDJPY M15',request.data);self.assertIn(b'firstpng',request.data);self.assertIn(b'secondpng',request.data)
+ def test_partial_image_failure_keeps_remaining_photos_and_text(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'));self.client.send_batch([('has chart',b'png'),('text fallback',None)],revision=self.client.revision)
+  self.assertEqual(len(self.calls),2);self.assertTrue(self.calls[0][0].full_url.endswith('/sendPhoto'));self.assertEqual(json.loads(self.calls[1][0].data)['text'],'text fallback')
+ def test_photo_timeout_is_sanitized_and_does_not_retry_or_duplicate_text(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'))
+  with patch.object(self.client,'opener',side_effect=OSError('secret '+TOKEN)) as opener:
+   with self.assertRaises(ValueError) as error:self.client.send('signal',photo=b'png')
+   self.assertNotIn(TOKEN,str(error.exception));self.assertEqual(opener.call_count,1)
+ def test_send_chart_uses_photo_upload_with_caption_and_revision_check(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'))
+  self.client.send('USDJPY M15 Bearish No Wick',revision=self.client.revision,photo=b'\x89PNG\r\n\x1a\nchart')
+  request,timeout=self.calls[0];self.assertTrue(request.full_url.endswith('/sendPhoto'));self.assertIn('multipart/form-data',request.get_header('Content-type'));self.assertIn(b'name="photo"; filename="no-wick.png"',request.data);self.assertIn(b'USDJPY M15 Bearish No Wick',request.data);self.assertIn(b'12345678',request.data)
+  with self.assertRaisesRegex(ValueError,'changed'):self.client.send('stale',revision=-1,photo=b'png')
+  self.assertEqual(len(self.calls),1)
  def setUp(self):
   self.folder=tempfile.TemporaryDirectory();self.addCleanup(self.folder.cleanup)
   self.path=Path(self.folder.name)/'telegram.bin';self.calls=[]

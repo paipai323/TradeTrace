@@ -2,6 +2,7 @@
 import json
 import re
 import threading
+import secrets
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 
@@ -25,12 +26,26 @@ class TelegramNotifications:
    self.store.save(chat,token);self.connection=dict(url=chat,key=token);self.warning='';self.revision+=1;return self.status()
  def forget(self):
   with self.lock:self.store.forget();self.connection=None;self.warning='';self.revision+=1
- def send(self,message,revision=None):
+ def send(self,message,revision=None,photo=None):
   with self.lock:
    if revision is not None and revision!=self.revision:raise ValueError('Telegram connection changed; queued alert skipped.')
    if not self.connection:raise ValueError('Save your Telegram connection first.')
    connection=self.connection.copy()
-  self._request(connection['key'],'sendMessage',dict(chat_id=connection['url'],text=message[:4000]))
+  if photo is not None:self._request(connection['key'],'sendPhoto',dict(chat_id=connection['url'],caption=message[:1024]),photo=photo)
+  else:self._request(connection['key'],'sendMessage',dict(chat_id=connection['url'],text=message[:4000]))
+ def send_batch(self,items,revision=None):
+  if not 1<=len(items)<=8:raise ValueError('Telegram: invalid chart batch.')
+  photos=[item for item in items if item[1] is not None];texts=[item[0] for item in items if item[1] is None]
+  if len(photos)<=1:
+   for message,photo in photos:self.send(message,revision=revision,photo=photo)
+  else:
+   with self.lock:
+    if revision is not None and revision!=self.revision:raise ValueError('Telegram connection changed; queued alert skipped.')
+    if not self.connection:raise ValueError('Save your Telegram connection first.')
+    connection=self.connection.copy()
+   media=[dict(type='photo',media=f'attach://chart{i}',caption=message[:1024]) for i,(message,_) in enumerate(photos)]
+   self._request(connection['key'],'sendMediaGroup',dict(chat_id=connection['url'],media=json.dumps(media)),files={f'chart{i}':photo for i,(_,photo) in enumerate(photos)})
+  if texts:self.send('\n\n'.join(texts),revision=revision)
  def find_chats(self,token=''):
   with self.lock:token=token.strip() if isinstance(token,str) else '';token=token or (self.connection['key'] if self.connection else '')
   if not re.fullmatch(r'[0-9]{5,16}:[A-Za-z0-9_-]{20,100}',token):raise ValueError('Enter the bot token supplied by BotFather first.')
@@ -40,8 +55,16 @@ class TelegramNotifications:
    chat=update.get('message',{}).get('chat',{})
    if chat.get('type')=='private' and isinstance(chat.get('id'),int) and chat['id']>0:chats[str(chat['id'])]=dict(id=str(chat['id']),name=str(chat.get('first_name') or 'Private chat')[:80])
   return list(chats.values())[-10:]
- def _request(self,token,method,payload):
-  request=Request('https://api.telegram.org/bot'+token+'/'+method,data=json.dumps(payload).encode('utf-8'),headers={'Content-Type':'application/json'},method='POST')
+ def _request(self,token,method,payload,photo=None,files=None):
+  data=json.dumps(payload).encode('utf-8');content_type='application/json'
+  if photo is not None or files:
+   files={'photo':photo} if photo is not None else files
+   if any(not isinstance(value,bytes) or not 0<len(value)<=5_000_000 for value in files.values()):raise ValueError('Telegram: invalid chart image.')
+   boundary='TradeTrace'+secrets.token_hex(16);parts=[]
+   for key,value in payload.items():parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode('utf-8'))
+   for name,value in files.items():parts.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="no-wick.png"\r\nContent-Type: image/png\r\n\r\n'.encode(),value,b'\r\n'])
+   parts.append(f'--{boundary}--\r\n'.encode());data=b''.join(parts);content_type='multipart/form-data; boundary='+boundary
+  request=Request('https://api.telegram.org/bot'+token+'/'+method,data=data,headers={'Content-Type':content_type},method='POST')
   try:
    with self.opener(request,timeout=8) as response:value=json.loads(response.read(65536))
    if not isinstance(value,dict) or value.get('ok') is not True:self._reject(value.get('error_code') if isinstance(value,dict) else None)

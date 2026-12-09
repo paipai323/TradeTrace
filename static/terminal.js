@@ -596,7 +596,7 @@
     el('selection-values').hidden=true;
     el('selection-values').replaceChildren(...levels.map(level=>{const label=text('span',`${level.title}: ${Number(level.price).toFixed(market?.digits??5)}`);label.dataset.price=level.price;return label;}));
   }
-  function selectDrawing(index,anchor=null){hoverDrawingHandle(-1);selectedDrawingAnchor=index>=0?anchor:null;if(index!==selectedDrawing){el('plan-details').open=false;if(el('position-plan').open)el('position-plan').close();}selectedDrawing=index;updateDrawingActions();updateSelectionPrices(true);primitive?.update();el('tool-hint').textContent=index>=0?(currentDrawings()[index]?.locked?'Drawing locked · pan freely · Unlock to edit or delete':'Drawing selected · drag to move · drag handles to resize · Right-click for actions · Escape deselects'):'Click a drawing to select · drag empty space to pan';}
+  function selectDrawing(index,anchor=null){hoverDrawingHandle(-1);selectedDrawingAnchor=index>=0?anchor:null;if(index!==selectedDrawing){el('plan-details').open=false;if(el('position-plan').open)el('position-plan').close();}selectedDrawing=index;updateDrawingActions();updateSelectionPrices(true);primitive?.update();el('tool-hint').textContent=index>=0?(currentDrawings()[index]?.locked?'Drawing locked · pan freely · Unlock to edit or delete':'Drawing selected · drag to move · Shift-drag locks an axis · drag handles to resize · Right-click for actions · Escape deselects'):'Click a drawing to select · drag empty space to pan';}
   function removeSelectedDrawing(){if(selectedDrawing<0||currentDrawings()[selectedDrawing]?.locked)return;recordDrawingEdit();state.drawings[drawingKey()]=currentDrawings().filter((_,i)=>i!==selectedDrawing);selectDrawing(-1);persist();}
   function drawingHit(p){
     const list=currentDrawings(),selected=list[selectedDrawing];
@@ -981,7 +981,7 @@
       if(editingOrder&&!orders.some(order=>order.ticket===editingOrder.ticket)){endOrderEdit();for(const field of ['order-price','sl','tp'])el(field).value='';el('order-summary').textContent='The order is no longer pending. Check positions before creating another order.';}
       if(closeToken&&cancelOrder&&!closing&&!orders.some(o=>o.ticket===cancelOrder.ticket)){cancelClose(false);el('close-status').textContent='Order is no longer pending. Check whether it filled in open positions.';}
       const orderNames={2:'BUY LIMIT',3:'SELL LIMIT',4:'BUY STOP',5:'SELL STOP',6:'BUY STOP LIMIT',7:'SELL STOP LIMIT'};
-      el('orders').replaceChildren(...(orders.length?symbolGroupedRows('order',orders,9,next.currency,order=>{const row=document.createElement('tr');for(const value of [order.ticket,order.symbol,orderNames[order.type]||order.type,displayLots(order.volume),order.price,order.sl||'—',order.tp||'—',brokerExpiryTime(order.expires_at)])row.append(text('td',value));const cell=document.createElement('td'),button=text('button','Cancel','terminal-cancel-action');button.type='button';button.dataset.order=order.ticket;button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewCancel(order);const edit=text('button','Edit');edit.type='button';edit.dataset.editOrder=order.ticket;edit.disabled=order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type)||submitting||closing;edit.onclick=()=>beginOrderEdit(order);cell.append(brokerChartButton('order',order),edit,button);row.append(cell);return row;}):[(()=>{const row=document.createElement('tr'),cell=text('td','No pending orders.');cell.colSpan=9;row.append(cell);return row;})()]));
+      el('orders').replaceChildren(...(orders.length?symbolGroupedRows('order',orders,9,next.currency,order=>{const row=document.createElement('tr');for(const value of [order.ticket,order.symbol,orderNames[order.type]||order.type,displayLots(order.volume),order.price,order.sl||'—',order.tp||'—',brokerExpiryTime(order.expires_at_utc??order.expires_at)])row.append(text('td',value));const cell=document.createElement('td'),button=text('button','Cancel','terminal-cancel-action');button.type='button';button.dataset.order=order.ticket;button.disabled=closing||closeLoading||submitting;button.onclick=()=>reviewCancel(order);const edit=text('button','Edit');edit.type='button';edit.dataset.editOrder=order.ticket;edit.disabled=order.symbol!==el('symbol').value||![2,3,4,5].includes(order.type)||submitting||closing;edit.onclick=()=>beginOrderEdit(order);cell.append(brokerChartButton('order',order),edit,button);row.append(cell);return row;}):[(()=>{const row=document.createElement('tr'),cell=text('td','No pending orders.');cell.colSpan=9;row.append(cell);return row;})()]));
       if(tradeTab==='closed'&&(closedScope!==scope||Date.now()-closedAt>15000))loadClosed();
       updateTicket();renderMarket();status(next.protection_warning||(stale?'Market is quiet or closed. Showing the latest available broker candles.':`${symbol} · ${bars.length} broker candles · ${next.interval_note||'Drawings and layouts save locally'}`));
       await checkConditions(next,version);
@@ -1074,7 +1074,7 @@
     const body={symbol:el('symbol').value,side:el('side').value,order_kind:el('order-kind').value,price:el('order-price').value,volume:el('volume').value,sl:el('sl').value,tp:el('tp').value};
     if(body.order_kind!=='MARKET'&&!editingOrder&&!editingPosition)body.pending_expiry=manualExpiry();
     try{const result=await call(editingPosition?'terminal/position-preview':editingOrder?'terminal/modify-preview':'terminal/preview',editingPosition?{position:editingPosition.ticket,sl:body.sl,tp:body.tp}:editingOrder?{order:editingOrder.ticket,price:body.price,sl:body.sl,tp:body.tp}:body);if(version!==ticketRevision)return;preview=result.preview;
-      const r=result.request;const kind=result.order_kind||inferredKind()||body.order_kind;el('order-summary').replaceChildren(text('strong',`${result.demo===false?'LIVE':result.demo===true?'DEMO':market?.demo?'DEMO':'LIVE'} ${result.account} / ${result.server}`),text('p',editingPosition?`AMEND position #${editingPosition.ticket} · SL ${r.sl||'none'} · TP ${r.tp||'none'}. Entry and volume remain fixed.`:editingOrder?`AMEND pending #${editingOrder.ticket} · entry ${r.price} · SL ${r.sl||'none'} · TP ${r.tp||'none'}. Original broker type and expiration are preserved.`:`${body.side} ${kind} · ${r.volume} lots ${r.symbol} ${body.order_kind==='MARKET'?'at market (quote '+r.price+')':'at entry '+r.price+' · '+(r.expiration?'Broker expiry '+brokerExpiryTime(r.expiration):'Good Till Cancelled')}. SL ${r.sl||'none'} · TP ${r.tp||'none'}.`));el('submit').textContent=`Confirm & send ${(result.demo??market?.demo)?'demo':'LIVE'} order`;el('submit').hidden=false;
+      const r=result.request;const kind=result.order_kind||inferredKind()||body.order_kind;el('order-summary').replaceChildren(text('strong',`${result.demo===false?'LIVE':result.demo===true?'DEMO':market?.demo?'DEMO':'LIVE'} ${result.account} / ${result.server}`),text('p',editingPosition?`AMEND position #${editingPosition.ticket} · SL ${r.sl||'none'} · TP ${r.tp||'none'}. Entry and volume remain fixed.`:editingOrder?`AMEND pending #${editingOrder.ticket} · entry ${r.price} · SL ${r.sl||'none'} · TP ${r.tp||'none'}. Original broker type and expiration are preserved.`:`${body.side} ${kind} · ${r.volume} lots ${r.symbol} ${body.order_kind==='MARKET'?'at market (quote '+r.price+')':'at entry '+r.price+' · '+(r.expiration?'Broker expiry '+brokerExpiryTime(result.expiration_utc??r.expiration):'Good Till Cancelled')}. SL ${r.sl||'none'} · TP ${r.tp||'none'}.`));el('submit').textContent=`Confirm & send ${(result.demo??market?.demo)?'demo':'LIVE'} order`;el('submit').hidden=false;
       expiryTimer=setTimeout(()=>{if(preview===result.preview){invalidate(false);el('order-summary').append(text('p','Preview expired. Review again.'));}},result.expires_in*1000);
     }catch(error){if(version===ticketRevision)el('order-summary').textContent=error.message;}finally{reviewing=false;updateTicket();}
   };
@@ -1109,7 +1109,7 @@
     if(!hit||currentDrawings()[hit.index]?.locked)return;
     el('chart').focus({preventScroll:true});event.preventDefault();event.stopImmediatePropagation();
     const list=currentDrawings(),original=structuredClone(list[hit.index]);
-    drawingDrag={...hit,list,original,pointerId:event.pointerId,logical:chart.timeScale().coordinateToLogical(p.x),price:main.coordinateToPrice(p.y)};
+    drawingDrag={...hit,list,original,pointerId:event.pointerId,x:p.x,y:p.y,shiftAxis:null,logical:chart.timeScale().coordinateToLogical(p.x),price:main.coordinateToPrice(p.y)};
     el('chart').setPointerCapture(event.pointerId);
   },true);
   el('chart').addEventListener('pointermove',event=>{
@@ -1124,21 +1124,26 @@
     if(!drawingDrag&&conditionLineHit(p)){el('chart').style.cursor='ns-resize';return;}
     if(!drawingDrag){const alertHit=hitPriceAlert(p);if(alertHit){el('chart').style.cursor=alertHit.cancel?'pointer':'ns-resize';return;}const size=chart.paneSize(0);el('chart').style.cursor=p.x>=0&&p.y>=0&&p.x<size.width&&p.y<size.height&&draftLevelHit(p)||pendingLevelHit(p)?'ns-resize':drawingHit(p)?(currentDrawings()[drawingHit(p).index]?.locked?'pointer':'move'):'crosshair';return;}
     event.preventDefault();event.stopImmediatePropagation();
-    const drag=drawingDrag,size=chart.paneSize(0),x=Math.max(0,Math.min(size.width,p.x)),y=Math.max(0,Math.min(size.height,p.y));
+    const drag=drawingDrag,size=chart.paneSize(0);let x=Math.max(0,Math.min(size.width,p.x)),y=Math.max(0,Math.min(size.height,p.y));
+    if(event.shiftKey){
+      if(!drag.shiftAxis){if(Math.hypot(p.x-drag.x,p.y-drag.y)<3)return;drag.shiftAxis=Math.abs(p.x-drag.x)>=Math.abs(p.y-drag.y)?'horizontal':'vertical';}
+      if(drag.shiftAxis==='horizontal')y=drag.y;else x=drag.x;
+    }else drag.shiftAxis=null;
     const logical=chart.timeScale().coordinateToLogical(x),rawPrice=main.coordinateToPrice(y);if(logical===null||rawPrice===null)return;
-    const snapped=drag.anchor&&drag.anchor!=='width'?snapDrawingPoint(x,y,logical,event):null,price=snapped?.price??rawPrice;
+    const snapped=drag.anchor&&drag.anchor!=='width'?snapDrawingPoint(x,y,logical,event):null;
+    const originalAnchor=drag.original[drag.anchor],price=drag.shiftAxis==='horizontal'?(originalAnchor?.price??drag.price):(snapped?.price??rawPrice);
     const updated=structuredClone(drag.original);
     if(isPosition(updated)&&drag.anchor){
       const direction=updated.type==='long-position'?1:-1,tick=market.tick_size||10**-market.digits;
-      if(drag.anchor==='width')updated.b.time=Math.max(updated.a.time+intervalSeconds(),drawingTime(logical));
+      if(drag.anchor==='width')updated.b.time=drag.shiftAxis==='vertical'?drag.original.b.time:Math.max(updated.a.time+intervalSeconds(),drawingTime(logical));
       else if(drag.anchor==='a'){const low=Math.min(updated.b.price,updated.c.price)+tick,high=Math.max(updated.b.price,updated.c.price)-tick;updated.a.price=planPrice(Math.max(low,Math.min(high,price)));}
       else if(drag.anchor==='b')updated.b.price=planPrice(direction===1?Math.max(updated.a.price+tick,price):Math.max(tick,Math.min(updated.a.price-tick,price)));
       else updated.c.price=planPrice(direction===1?Math.max(tick,Math.min(updated.a.price-tick,price)):Math.max(updated.a.price+tick,price));
-    }else if(drag.anchor)updated[drag.anchor]={time:snapped?.time??drawingTime(logical),price};
-    else for(const name of ['a','b','c'])if(updated[name])updated[name]={time:drawingTime(drawingLogical(drag.original[name].time)+logical-drag.logical),price:isPosition(updated)?planPrice(drag.original[name].price+price-drag.price):drag.original[name].price+price-drag.price};
+    }else if(drag.anchor)updated[drag.anchor]={time:drag.shiftAxis==='vertical'?originalAnchor.time:snapped?.time??drawingTime(logical),price};
+    else for(const name of ['a','b','c'])if(updated[name])updated[name]={time:drag.shiftAxis==='vertical'?drag.original[name].time:drawingTime(drawingLogical(drag.original[name].time)+logical-drag.logical),price:drag.shiftAxis==='horizontal'?drag.original[name].price:isPosition(updated)?planPrice(drag.original[name].price+price-drag.price):drag.original[name].price+price-drag.price};
     if(updated.horizontal&&['a','b'].includes(drag.anchor))updated[drag.anchor==='a'?'b':'a'].price=updated[drag.anchor].price;
     if(isPosition(updated)&&!A.positionMetrics(updated))return;
-    drag.list[drag.index]=updated;updateSelectionPrices();el('chart').style.cursor='grabbing';primitive?.update();
+    drag.list[drag.index]=updated;updateSelectionPrices();el('chart').style.cursor=drag.shiftAxis==='horizontal'?'ew-resize':drag.shiftAxis==='vertical'?'ns-resize':'grabbing';primitive?.update();
   },true);
   el('chart').addEventListener('pointerup',event=>{if(priceAlertDrag){if(event.pointerId!==priceAlertDrag.pointerId)return;event.preventDefault();event.stopImmediatePropagation();finishPriceAlertDrag();return;}if(zoneDrag){if(event.pointerId!==zoneDrag.pointerId)return;zoneDrag.b=zonePoint(event)||zoneDrag.b;event.preventDefault();event.stopImmediatePropagation();finishZoneDrag();return;}if(conditionDrag){event.preventDefault();event.stopImmediatePropagation();finishConditionDrag();return;}if(orderDrag){event.preventDefault();event.stopImmediatePropagation();finishOrderDrag();return;}if(!drawingDrag)return;event.preventDefault();event.stopImmediatePropagation();finishDrawingDrag();},true);
   el('chart').addEventListener('pointercancel',()=>{finishPriceAlertDrag(true);finishZoneDrag(true);finishConditionDrag(true);finishOrderDrag(true);finishDrawingDrag(true);},true);
@@ -2061,7 +2066,7 @@
     syncCustomSizing();
     el('auto-plan-status').textContent=plan.enabled?autoPlanErrors(plan).join(' ')||'Enabled for condition entries. Use Prepare order for review to inspect calculated prices and risk.':'Off — condition entries use the Order ticket.';
   }
-  function autoPlanSummary(calc){return `Automatic plan · equity budget ${calc.budget.toFixed(2)} ${calc.currency} · modeled loss ${calc.modeled_loss.toFixed(2)} · modeled reward ${calc.modeled_reward.toFixed(2)} · ${calc.rr}R price distance. ${calc.stop_basis==='SIGNAL'?'Stop beyond swing and signal candle. ':''}${calc.hold_breakout?'Breakout must hold at submission. ':''}Modeled entry ${calc.modeled_entry}. ${calc.expires_at?'Broker expiry '+new Date(calc.expires_at*1000).toISOString():''} Costs and actual slippage are excluded.`;}
+  function autoPlanSummary(calc){return `Automatic plan · equity budget ${calc.budget.toFixed(2)} ${calc.currency} · modeled loss ${calc.modeled_loss.toFixed(2)} · modeled reward ${calc.modeled_reward.toFixed(2)} · ${calc.rr}R price distance. ${calc.stop_basis==='SIGNAL'?'Stop beyond swing and signal candle. ':''}${calc.hold_breakout?'Breakout must hold at submission. ':''}Modeled entry ${calc.modeled_entry}. ${calc.expires_at?'Broker expiry '+new Date((calc.expires_at_utc??calc.expires_at)*1000).toISOString():''} Costs and actual slippage are excluded.`;}
   for(const name of ['enabled','entry','timeframe','sensitivity','buffer','rr','risk','expiry','stop_basis','hold_breakout']){
     const input=el('auto-plan-'+name),edit=()=>{renderAutoPlanControls();invalidate();saveConditions();syncDraftLines();};
     input.addEventListener(input.type==='number'?'input':'change',edit);
