@@ -26,6 +26,22 @@
   let nextAutoConnect=0,autoReconnectBlocked=false;
   let loading=false, connecting=false, running=false, revision=0, ticketRevision=0, preview=null, submitting=false, reviewing=false, tool='cursor', pending=null, lastChartKey='', expiryTimer;
   let state={...sharedWatchlist,drawings:sharedDrawings,alerts:[],views:{}};
+  let notificationDrawingTimer,notificationDrawingSync='',notificationDrawingBusy=false;
+  function queueNotificationDrawings(delay=400){clearTimeout(notificationDrawingTimer);notificationDrawingTimer=setTimeout(syncNotificationDrawings,delay);}
+  async function syncNotificationDrawings(){
+    if(notificationDrawingBusy){queueNotificationDrawings();return;}
+    const drawings={};
+    for(const [key,items] of Object.entries(state.drawings)){
+      let parts;try{parts=JSON.parse(key);}catch(_){continue;}
+      if(!Array.isArray(parts)||parts[0]!=='shared'||parts.length!==2||typeof parts[1]!=='string'||!Array.isArray(items))continue;
+      drawings[W.symbolKey(parts[1])]=items.filter(item=>['level','trend','rectangle','fib','long-position','short-position'].includes(item?.type));
+    }
+    const payload=JSON.stringify(drawings);if(payload===notificationDrawingSync)return;
+    notificationDrawingBusy=true;
+    try{await call('no-wick-alerts/drawings',{drawings});notificationDrawingSync=payload;el('save-state').textContent='Saved locally · notification drawings synced';}
+    catch(_){el('save-state').textContent='Saved locally · notification drawings waiting to sync';queueNotificationDrawings(10000);}
+    finally{notificationDrawingBusy=false;}
+  }
   let chartReviewId='',chartReviewLines=[],chartReviewLineKey='',chartReviewFit=false,chartReviewOpening=false;
   let eaState=null;
   let draftTemplateSource=null;
@@ -76,6 +92,7 @@
     Object.assign(sharedWatchlist,W.snapshot(state));saved.sharedWatchlist=W.snapshot(state);
     try{localStorage.setItem(storageKey,JSON.stringify(saved));el('save-state').textContent='Saved locally';}
     catch(_){el('save-state').textContent='Storage full or unavailable — changes are temporary';}
+    queueNotificationDrawings();
   }
   const panelDefaults={watch:190,ticket:260,activity:170};
   let panelSizes={...panelDefaults},panelDrag=null;
@@ -270,10 +287,16 @@
   }
   function startTicketDrag(event,field,addY=null){
     if(!market||submitting||closing||event.button!==0||(editingPosition&&field==='order-price'))return;
+    // Ticket handles must remain draggable even when a drawing tool is active.
+    if(tool!=='cursor')setTool('cursor');
     const original=el(field).value,originalMode=el('order-kind').value;
     if(field==='order-price'&&originalMode==='MARKET'){const price=entryReference();el('order-kind').value='PENDING';el('order-price').value=price.toFixed(market.digits);}
     if(addY!==null){const price=main.coordinateToPrice(addY);if(price>0)el(field).value=dragProtectionPrice(field,price).toFixed(market.digits);}
-    selectDrawing(-1);invalidate();orderDrag={field,original,originalMode,pointerId:event.pointerId};ticketDraftHidden=false;saved.ticketDraftHidden=false;(ticketHandleNodes.get(field)?.firstChild||el('chart')).focus({preventScroll:true});el('chart').setPointerCapture(event.pointerId);event.preventDefault();event.stopImmediatePropagation();updateOrderHint();syncDraftLines();
+    const pointerPrice=main.coordinateToPrice(pointerPoint(event).y),levelPrice=Number(el(field).value);
+    if(!Number.isFinite(pointerPrice)||!Number.isFinite(levelPrice)||levelPrice<=0)return;
+    // Labels can be moved to avoid overlaps or pinned at an off-screen level.
+    // Preserve that offset instead of snapping the level to the label's price.
+    selectDrawing(-1);invalidate();orderDrag={field,original,originalMode,pointerId:event.pointerId,pointerPrice,levelPrice};ticketDraftHidden=false;saved.ticketDraftHidden=false;(ticketHandleNodes.get(field)?.firstChild||el('chart')).focus({preventScroll:true});el('chart').setPointerCapture(event.pointerId);event.preventDefault();event.stopImmediatePropagation();updateOrderHint();syncDraftLines();
   }
   function dismissTicketDraft(){
     finishOrderDrag(true);const wasEditing=!!(editingOrder||editingPosition);if(wasEditing)endOrderEdit();
@@ -885,27 +908,25 @@
   let recentNoWickSnapshot=null;
   const recentNoWickRows=new Map();
   function currentNoWickAlerts(){
-    const c=recentNoWickSnapshot?.connection;let identity;try{identity=JSON.parse(scope);}catch(_){return [];}
-    if(!c||!Array.isArray(identity)||identity[0]!==c.server||String(identity[1])!==String(c.account))return [];
-    return W.recentAlerts(recentNoWickSnapshot.events,c);
+    return W.recentAlerts(recentNoWickSnapshot?.events,recentNoWickSnapshot?.connection);
   }
   function renderRecentNoWick(alerts){
     const list=el('recent-no-wick-list'),items=alerts.slice(0,8),nodes=[];
     el('recent-no-wick-count').textContent=items.length?String(items.length):'';
-    el('recent-no-wick').title=recentNoWickSnapshot?.available===false?'Alert status unavailable · showing the last known detections.':'Detections in the last 24 hours · current server session';
+    el('recent-no-wick').title=recentNoWickSnapshot?.available===false?'Alert status unavailable · showing the last known detections.':'Detections in the last 24 hours · all accounts · retained across restarts';
     for(const event of items){
       const key=JSON.stringify([event.symbol,event.timeframe,event.direction]);let row=recentNoWickRows.get(key);
       if(!row){row=text('button','','terminal-recent-no-wick-row');row.type='button';row.append(text('strong',event.symbol),text('small'));row.onclick=()=>{
-        if(replayMode||!symbols.includes(row._event.symbol)||!validInterval(row._event.timeframe))return;
-        el('symbol').value=row._event.symbol;el('search').value='';el('search-results').hidden=true;chooseInterval(row._event.timeframe);
+        const actual=resolveBrokerSymbol(row._event.symbol);if(replayMode||!actual||!validInterval(row._event.timeframe))return;
+        el('symbol').value=actual;el('search').value='';el('search-results').hidden=true;chooseInterval(row._event.timeframe);
       };recentNoWickRows.set(key,row);}
       row._event=event;row.dataset.direction=event.direction;
-      row.lastChild.textContent=(event.direction==='BULL'?'↑ Bullish':'↓ Bearish')+' · '+event.timeframe+' · '+W.alertAge(event.at);
-      row.title='Open '+event.symbol+' · '+event.timeframe+' · '+new Date(event.at).toLocaleString();row.setAttribute('aria-label',row.title);row.disabled=!symbols.includes(event.symbol)||replayMode;nodes.push(row);
+      row.lastChild.textContent=(event.direction==='BULL'?'↑ Bullish':'↓ Bearish')+' · '+event.timeframe+' · '+W.alertAge(event.at)+' · '+event.server+' / '+event.account;
+      row.title='Open '+event.symbol+' · '+event.timeframe+' · '+new Date(event.at).toLocaleString()+' · Detected on '+event.server+' / '+event.account;row.setAttribute('aria-label',row.title);row.disabled=!resolveBrokerSymbol(event.symbol)||replayMode;nodes.push(row);
     }
     const keys=new Set(items.map(e=>JSON.stringify([e.symbol,e.timeframe,e.direction])));
     for(const key of recentNoWickRows.keys())if(!keys.has(key))recentNoWickRows.delete(key);
-    if(!nodes.length){if(list.childElementCount!==1||list.firstChild?.tagName!=='P')list.replaceChildren(text('p','No recent alerts in this server session.','terminal-muted'));}
+    if(!nodes.length){if(list.childElementCount!==1||list.firstChild?.tagName!=='P')list.replaceChildren(text('p','No recent No Wick alerts.','terminal-muted'));}
     else if(nodes.length!==list.childElementCount||nodes.some((node,index)=>list.children[index]!==node)){const scroll=list.scrollTop,active=document.activeElement,focused=list.contains(active);list.replaceChildren(...nodes);list.scrollTop=scroll;if(focused)(nodes.includes(active)?active:el('recent-no-wick').querySelector('summary')).focus({preventScroll:true});}
   }
   document.addEventListener('tradetrace:no-wick-status',event=>{
@@ -938,7 +959,7 @@
       if(!symbols.length)throw Error('Your broker returned no symbols. Check MT5 connection.');
       if(!sharedWatchlistInitialized){state.watch=(data.visible?.length?data.visible:symbols).slice(0,6);sharedWatchlistInitialized=true;}
       applyLayout(saved.settings);if(!el('symbol').value)el('symbol').value=state.watch.map(resolveBrokerSymbol).find(Boolean)||tradableSymbols.find(symbol=>symbols.includes(symbol))||symbols[0];
-      renderWatchlist();renderAlerts();running=true;selectionChanged();
+      renderWatchlist();renderAlerts();running=true;selectionChanged();queueNotificationDrawings();
     }catch(error){el('feed').textContent='Waiting for MT5';status(error.message+(auto?' · Will retry automatically.':''));}finally{connecting=false;el('start').disabled=false;el('start').textContent=running?'Reconnect MT5':'Connect & load markets';}
   }
   const collapsedTradeSymbols=new Set();
@@ -1120,7 +1141,7 @@
     const p=pointerPoint(event);
     const hovered=drawingHit(p);hoverDrawingHandle(hovered?.anchor&&isPosition(currentDrawings()[hovered.index])&&!currentDrawings()[hovered.index].locked?hovered.index:-1);
     if(conditionDrag){moveConditionDrag(event);return;}
-    if(orderDrag){event.preventDefault();event.stopImmediatePropagation();const size=chart.paneSize(0),price=main.coordinateToPrice(Math.max(0,Math.min(size.height,p.y)));if(price>0){el(orderDrag.field).value=dragProtectionPrice(orderDrag.field,price).toFixed(market.digits);updateOrderKind();}el('chart').style.cursor='ns-resize';return;}
+    if(orderDrag){event.preventDefault();event.stopImmediatePropagation();if(event.pointerId!==orderDrag.pointerId)return;const pointerPrice=main.coordinateToPrice(p.y),price=Number.isFinite(pointerPrice)?orderDrag.levelPrice+pointerPrice-orderDrag.pointerPrice:null;if(Number.isFinite(price)&&price>0){el(orderDrag.field).value=dragProtectionPrice(orderDrag.field,price).toFixed(market.digits);updateOrderKind();}el('chart').style.cursor='ns-resize';return;}
     if(!drawingDrag&&conditionLineHit(p)){el('chart').style.cursor='ns-resize';return;}
     if(!drawingDrag){const alertHit=hitPriceAlert(p);if(alertHit){el('chart').style.cursor=alertHit.cancel?'pointer':'ns-resize';return;}const size=chart.paneSize(0);el('chart').style.cursor=p.x>=0&&p.y>=0&&p.x<size.width&&p.y<size.height&&draftLevelHit(p)||pendingLevelHit(p)?'ns-resize':drawingHit(p)?(currentDrawings()[drawingHit(p).index]?.locked?'pointer':'move'):'crosshair';return;}
     event.preventDefault();event.stopImmediatePropagation();

@@ -3,6 +3,24 @@ import unittest
 from no_wick_chart import render_chart
 
 class ChartTests(unittest.TestCase):
+ def test_previous_bull_and_bear_arrows_exclude_dojis(self):
+  from PIL import Image
+  bars=[dict(time=1000,open=10,high=12,low=10,close=11),dict(time=1900,open=12,high=12,low=10,close=11),dict(time=2800,open=11,high=12,low=10,close=11),dict(time=3700,open=10,high=13,low=10,close=12)]
+  snapshot=dict(symbol='TEST',timeframe='M15',direction='BULL',candle=3700,bars=bars)
+  chart=Image.open(io.BytesIO(render_chart(snapshot)))
+  step=1043/6;y=lambda price:round(553-(price-9.64)/3.72*388)
+  self.assertEqual(chart.getpixel((round(32+step),y(10)+14)),(66,213,177),'earlier bullish no-wick has a green arrow below')
+  self.assertEqual(chart.getpixel((round(32+step*2),y(12)-14)),(242,119,145),'earlier bearish no-wick has a red arrow above')
+  self.assertNotEqual(chart.getpixel((round(32+step*3),y(10)+14)),(66,213,177),'doji has no no-wick arrow')
+ def test_drawings_overlay_changes_picture_without_changing_candle_range(self):
+  bars=[dict(time=1000+i*900,open=160,high=161,low=159,close=160.5) for i in range(5)]
+  snapshot=dict(symbol='USDJPY',timeframe='M15',direction='BULL',candle=4600,bars=bars)
+  plain=render_chart(snapshot)
+  for kind in ('level','trend','rectangle','fib','long-position','short-position'):
+   snapshot['drawings']=[dict(type=kind,a=dict(time=1000,price=160),b=dict(time=3700,price=160.8),c=dict(time=1000,price=159.5),text='My zone',color='#ff0000')]
+   self.assertNotEqual(plain,render_chart(snapshot),kind)
+  snapshot['drawings']=[dict(type='level',a=dict(time=1000,price=9999))]
+  self.assertEqual(plain,render_chart(snapshot))
  def test_chart_is_png_with_signal_and_only_closed_history(self):
   from PIL import Image
   bars=[dict(time=1000+i*900,open=160+i*.01,high=160.1+i*.01,low=159.9+i*.01,close=160.04+i*.01) for i in range(65)]

@@ -64,13 +64,15 @@ power=FakePower();saved_path=os.environ.get('TRADETRACE_TEST_MONITOR_STORE')
 awake=KeepAwake(Path(saved_path).with_name('keep-awake.json') if saved_path else None,backend=power)
 terminal=FakeTerminal();server.terminal=terminal;server.condition_monitor=ConditionMonitor(terminal,server.api_lock,interval=.1,storage_path=saved_path,keep_awake=awake,resume_policy=RestartPolicy(Path(saved_path).with_name('restart-resume.json') if saved_path else None))
 # Visible-Terminal alert status polling must remain inside the synthetic broker.
-server.no_wick_alerts.feed=Row(context=lambda:dict(account=terminal.account,server='Test-Demo',terminal_data_path='C:/MT5/data',broker_connected=True,symbols=terminal.symbols()['symbols']))
+alert_feed=Row(context=lambda symbols=True:dict(account=terminal.account,server='Test-Demo',terminal_data_path='C:/MT5/data',broker_connected=True,symbols=getattr(terminal,'fixture_alert_symbols',terminal.symbols()['symbols'])))
 
 
 # Server strategy fixture uses the production engine against this fake terminal.
 import tempfile
 from server_strategy import ServerStrategies
 strategy_fixture=tempfile.TemporaryDirectory(prefix='tradetrace-server-strategy-')
+from notification_drawings import NotificationDrawings
+server.no_wick_alerts=server.NoWickAlerts(alert_feed,Path(strategy_fixture.name)/'no-wick-alerts.json',server.api_lock,notifier=Row())
 server.strategies=ServerStrategies(terminal,server.condition_monitor,Path(strategy_fixture.name)/'server-strategies.json')
 server.condition_monitor.strategies=server.strategies
 
@@ -142,6 +144,7 @@ class Handler(server.Handler):
             if 'positions' in body:terminal.fixture_positions=body['positions']
             if 'bid' in body:terminal.bid=body['bid']
             if 'account' in body:terminal.account=body['account']
+            if 'alert_symbols' in body:terminal.fixture_alert_symbols=body['alert_symbols']
             if 'failure' in body:terminal.failure=body['failure']
             if 'preview_delay' in body:terminal.preview_delay=body['preview_delay'];terminal.preview_started.clear()
             if body.get('expire_pause') and server.condition_monitor.run and server.condition_monitor.run.get('quote_pause'):server.condition_monitor.run['quote_pause']['deadline']=time.time()-1

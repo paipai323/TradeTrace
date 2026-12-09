@@ -18,11 +18,14 @@ test('exports ordered groups and flags without private workspace data or mutatio
   assert.deepEqual(data,{format:'tradetrace-watchlist',version:1,groups:[{name:'Forex',symbols:[{symbol:'EURUSD',flag:null},{symbol:'GBPUSD',flag:'green'}]},{name:'Empty',symbols:[]}],ungrouped:[{symbol:'XAUUSD',flag:null}]});
   assert.deepEqual(W.exportWatchlist(s,'fx').groups,[data.groups[0]]);assert.deepEqual(W.exportWatchlist(s,'fx').ungrouped,[]);assert.equal(JSON.stringify(s),before);assert.throws(()=>W.exportWatchlist(s,'missing'),/unavailable/);
 });
-test('recent detections are scoped, fresh, deduplicated and sorted',()=>{
+test('recent detections are shared across accounts, fresh, deduplicated and sorted',()=>{
   const now=100000000,connection={account:123,server:'Demo',terminal_data_path:'terminal-A'};
   const base={type:'detected',symbol:'EURUSD',timeframe:'M15',direction:'BULL',at:now-60000,...connection};
   const events=[base,{...base,at:now-30000},{...base,symbol:'GBPUSD',direction:'BEAR',at:now-10000},{...base,account:999},{...base,terminal_data_path:'terminal-B'},{...base,at:now-86400001},{...base,type:'test_requested'},{...base,at:now+100000}];
   const result=W.recentAlerts(events,connection,now);assert.deepEqual(result.map(e=>e.symbol),['GBPUSD','EURUSD']);assert.equal(result[1].at,now-30000);
+  assert.deepEqual(W.recentAlerts(events,{account:999,server:'Other',terminal_data_path:'other'},now).map(e=>e.symbol),['GBPUSD','EURUSD']);
+  assert.equal(W.recentAlerts([{...base,symbol:'USDJPYc',account:999}],connection,now)[0].account,999);
+  assert.equal(W.recentAlerts([{...base,symbol:'USDJPYc'},{...base,symbol:'USDJPY',at:now-1000}],connection,now).length,1,'cent and dollar aliases share the latest detection');
   assert.equal(W.alertAge(now-60000,now),'1m ago');assert.equal(W.alertAge(now-1000,now),'just now');
 });
 

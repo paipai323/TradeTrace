@@ -8,6 +8,11 @@ from unittest.mock import Mock
 from types import SimpleNamespace as Row
 
 class BrokerClockFeedTests(unittest.TestCase):
+ def test_incomplete_reconnecting_identity_is_unavailable_not_new_account(self):
+  terminal=Mock();mt=terminal.bridge.mt;mt.terminal_info.return_value=Row(data_path='C:/MT5',connected=True)
+  for account in (Row(login=0,server='Demo'),Row(login=123,server='')):
+   mt.account_info.return_value=account
+   with self.assertRaises(ConnectionError):MT5NoWickFeed(terminal).context(False)
  def test_snapshot_is_bounded_excludes_forming_and_checks_account(self):
   terminal=Mock();mt=terminal.bridge.mt;mt.account_info.return_value=Row(login=123,server='Demo');mt.terminal_info.return_value=Row(data_path='C:/MT5',connected=True)
   bars=[dict(time=1000+i*900,open=10,high=13,low=10,close=12) for i in range(61)];mt.copy_rates_from_pos.return_value=bars
@@ -49,12 +54,29 @@ class Notifier:
  def close(self):pass
  def pump(self):pass
 class AlertsTests(unittest.TestCase):
+ def test_legacy_account_list_is_migrated_when_new_account_has_no_list(self):
+  import json
+  self.path.write_text(json.dumps(dict(version=1,drafts={self.manager._key(self.feed.context()):self.config})))
+  self.feed.account='456';other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  self.assertEqual(other.status()['config'],self.config);other.tick();self.assertTrue(other.running);self.assertEqual(other.run_context['account'],'456')
+ def test_cent_account_prefers_tradable_alias_over_disabled_plain_symbol(self):
+  self.manager.save(self.body);context=self.feed.context
+  self.feed.context=lambda symbols=True:dict(context(symbols),symbols=['EURUSD','EURUSDc','XAUUSD'],tradable_symbols=['EURUSDc','XAUUSD'])
+  self.manager.start(self.body);self.assertIn('EURUSDc',{pair['symbol'] for pair in self.manager.pairs});self.assertNotIn('EURUSD',{pair['symbol'] for pair in self.manager.pairs})
+ def test_restart_retains_recent_detections_without_redelivering(self):
+  self.single();self.manager.tick();self.next(900,1200)
+  detected=next(e for e in self.manager.events if e['type']=='detected')
+  for _ in range(110):self.manager._event('notification_requested','Diagnostic activity must not evict recent signals.')
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  self.assertIn(detected,other.status()['state']['events']);other.tick();other.dispatch_once();other.dispatch_telegram_once();self.assertEqual(self.notifier.sent,[])
+  self.feed.account='456';self.assertIn(detected,other.status()['state']['events']);self.assertEqual(self.notifier.sent,[])
+  self.feed.account='123';self.now+=86401;self.assertFalse(any(e['type']=='detected' for e in other.status()['state']['events']))
  def test_startup_waits_for_mt5_and_rejects_invalid_saved_settings(self):
   self.manager.save(self.body)
   other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
   context=self.feed.context;self.feed.context=Mock(side_effect=ConnectionError('Connect MT5 first.'))
   other.tick();self.assertFalse(other.running);self.assertTrue(other.startup_pending)
-  self.feed.context=context;other.drafts[other._key(context())]['symbols'][0]['symbol']='MISSING'
+  self.feed.context=context;other.shared_config['shared']['timeframes']=['INVALID']
   other.tick();self.assertFalse(other.running);self.assertIn('Automatic No Wick start failed',other.message);self.assertFalse(other.startup_pending)
  def test_stop_before_connection_cancels_pending_startup(self):
   self.manager.save(self.body)
@@ -70,10 +92,20 @@ class AlertsTests(unittest.TestCase):
   self.feed.offline=True;other.tick();self.assertFalse(other.running)
   self.feed.offline=False;other.tick();self.assertTrue(other.running)
   other.stop(self.body);other.tick();self.assertFalse(other.running)
- def test_startup_does_not_use_another_accounts_settings(self):
+ def test_startup_uses_shared_monitoring_list_on_another_account(self):
   self.manager.save(self.body);self.feed.account='456'
   other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
-  other.tick();self.assertFalse(other.running);self.feed.account='123';other.tick();self.assertFalse(other.running)
+  self.assertEqual(other.status()['config'],self.config);other.tick();self.assertTrue(other.running);self.assertEqual(other.run_context['account'],'456')
+ def test_shared_list_retains_unavailable_symbols_and_maps_cent_names(self):
+  self.manager.save(self.body);context=self.feed.context;self.feed.account='456'
+  self.feed.context=lambda symbols=True:dict(context(symbols),symbols=['EURUSDc'])
+  state=self.manager.status();self.assertEqual(state['config']['symbols'],self.config['symbols']);self.assertEqual(state['symbol_mapping']['EURUSD'],'EURUSDc');self.assertIn('XAUUSD',state['unavailable_symbols'])
+  self.manager.start(dict(self.body,expected_account='456',config=state['config']));self.assertEqual({pair['symbol'] for pair in self.manager.pairs},{'EURUSDc'})
+  self.assertEqual(self.manager.status()['config']['symbols'],self.config['symbols'])
+ def test_cleared_shared_list_does_not_restore_legacy_account_symbols(self):
+  self.manager.save(self.body);config=copy.deepcopy(self.config);config['symbols']=[];self.manager.save(dict(self.body,config=config));self.feed.account='456'
+  other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now,telegram=self.manager.telegram)
+  self.assertEqual(other.status()['config']['symbols'],[])
  def test_broker_offset_alert_keeps_chart_anchor_and_corrects_notification_time(self):
   original=self.feed.read
   def shifted(pair):
@@ -109,10 +141,26 @@ class AlertsTests(unittest.TestCase):
  def test_gap_and_reconnect_skip_history(self):
   self.single();self.manager.tick();self.now+=35;self.feed.closed=900;self.feed.forming=1200;self.manager.tick();self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
   self.feed.offline=True;self.manager.tick();self.feed.offline=False;self.next(1200,1500);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
+ def test_outage_cancels_queue_then_resumes_only_new_candles(self):
+  self.single();self.manager.tick();self.next(900,1200);self.assertTrue(self.manager.queue)
+  self.feed.offline=True;self.manager.dispatch_once();self.manager.tick();self.assertTrue(self.manager.running);self.assertEqual(self.manager.phase,'paused');self.assertFalse(self.manager.queue)
+  self.feed.offline=False;self.next(1200,1500);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
+  self.next(1500,1800);self.manager.dispatch_once();self.assertEqual(len(self.notifier.sent),1)
+ def test_manual_stop_during_disconnect_does_not_resume(self):
+  self.single();self.manager.tick();self.feed.offline=True;self.manager.tick();self.manager.stop(self.body)
+  self.feed.offline=False;self.next(900,1200);self.manager.dispatch_once();self.assertFalse(self.manager.running);self.assertEqual(self.notifier.sent,[])
  def test_stop_cancels_queued_signals(self):
   self.single();self.manager.tick();self.next(900,1200);self.manager.stop(self.body);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
- def test_account_or_terminal_change_stops_monitoring(self):
-  self.single();self.manager.tick();self.feed.path='C:/Other';self.next(900,1200);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[]);self.assertEqual(self.manager.status()['state']['phase'],'stopped')
+ def test_account_or_terminal_change_waits_and_original_account_resumes(self):
+  context=self.feed.context;self.feed.context=lambda symbols=True:dict(context(symbols),symbols=['UNAVAILABLE']) if self.feed.path=='C:/Other' else context(symbols)
+  self.single();self.manager.tick();self.feed.path='C:/Other';self.next(900,1200);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[]);self.assertEqual(self.manager.status()['state']['phase'],'paused');self.assertTrue(self.manager.running)
+  self.feed.path='C:/MT5';self.next(1200,1500);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[]);self.assertEqual(self.manager.phase,'running')
+  self.next(1500,1800);self.manager.dispatch_once();self.assertEqual(len(self.notifier.sent),1)
+ def test_reconnect_uses_returned_accounts_saved_settings(self):
+  self.single();self.manager.tick();self.feed.account='456';config=copy.deepcopy(self.config);config['shared']['timeframes']=['M15']
+  self.manager.save(dict(self.body,expected_account='456',config=config));self.manager.tick()
+  self.assertTrue(self.manager.running);self.assertEqual(self.manager.run_context['account'],'456');self.assertEqual(self.manager.pairs[0]['timeframe'],'M15');self.assertEqual(self.notifier.sent,[])
+  self.manager.stop(dict(self.body,expected_account='456'));self.manager.tick();self.assertFalse(self.manager.running)
  def test_save_and_restart_restore_drafts_not_armed_monitors(self):
   self.manager.save(self.body);self.assertEqual(self.manager.active_count(),0)
   other=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now);self.assertEqual(other.status()['config'],self.config);self.assertEqual(other.active_count(),0)
@@ -174,6 +222,13 @@ class Phone:
  def send_batch(self,items,revision=None):
   for message,photo in items:self.send(message,revision=revision,photo=photo)
 class PhoneAlertsTests(AlertsTests):
+ def test_signal_freezes_saved_drawings_and_uses_them_without_browser(self):
+  from unittest.mock import patch
+  level=dict(type='level',a=dict(time=900,price=11),color='#ff0000',text='Support')
+  self.manager.drawing_store.save(dict(drawings={'EURUSD':[level]}));self.chart_signal()
+  self.manager.drawing_store.save(dict(drawings={}))
+  with patch('no_wick_alerts.render_chart',return_value=b'png') as render:self.manager.dispatch_telegram_once()
+  self.assertEqual(render.call_args.args[0]['drawings'],[level]);self.assertEqual(self.phone.photos,[b'png'])
  def test_stop_during_photo_upload_cancels_separate_fallback_text(self):
   from unittest.mock import patch
   self.chart_signal();signals=self.manager.phone_queue[0]['charts'];signals.append(copy.deepcopy(signals[0]));self.phone.hook=lambda:self.manager.stop(self.body)

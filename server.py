@@ -173,14 +173,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({'error': 'Unauthorized'}, 403)
         try:
             length = int(self.headers.get('Content-Length', 0))
-            limit = 15 * 1024 * 1024 if self.path in ('/api/external-eas/import','/api/external-eas/preset') else 5 * 1024 * 1024 if self.path == '/api/journal/attach' else 128 * 1024
+            limit = 15 * 1024 * 1024 if self.path in ('/api/external-eas/import','/api/external-eas/preset') else 5 * 1024 * 1024 if self.path == '/api/journal/attach' else 2 * 1024 * 1024 if self.path == '/api/no-wick-alerts/drawings' else 128 * 1024
             if not 0 < length < limit:
                 raise ValueError('Invalid request length')
             body = json.loads(self.rfile.read(length))
             if self.path.startswith('/api/no-wick-alerts/'):
                 if not isinstance(body,dict):raise ValueError('Invalid alert request.')
                 action=self.path.rsplit('/',1)[1]
-                method={'status':lambda body:no_wick_alerts.status(),'save':no_wick_alerts.save,'start':no_wick_alerts.start,'stop':no_wick_alerts.stop,'test':no_wick_alerts.test,'telegram-save':no_wick_alerts.telegram_save,'telegram-find':no_wick_alerts.telegram_find,'telegram-forget':no_wick_alerts.telegram_forget,'telegram-test':no_wick_alerts.telegram_test}.get(action)
+                method={'drawings':no_wick_alerts.drawing_store.save,'status':lambda body:no_wick_alerts.status(),'save':no_wick_alerts.save,'start':no_wick_alerts.start,'stop':no_wick_alerts.stop,'test':no_wick_alerts.test,'telegram-save':no_wick_alerts.telegram_save,'telegram-find':no_wick_alerts.telegram_find,'telegram-forget':no_wick_alerts.telegram_forget,'telegram-test':no_wick_alerts.telegram_test}.get(action)
                 if not method:raise ValueError('Unknown No Wick action.')
                 result=method(body)
             elif self.path.startswith('/api/external-eas/'):

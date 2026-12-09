@@ -13,6 +13,8 @@ from desktop_notifications import WindowsDesktopNotifier
 from credentials import KeyStore
 from telegram_notifications import TelegramNotifications
 from no_wick_chart import render_chart
+from notification_drawings import NotificationDrawings,symbol_key
+from no_wick_history import NoWickHistory
 
 FRAMES=['M1','M2','M3','M4','M5','M6','M10','M12','M15','M20','M30','H1','H2','H3','H4','H6','H8','H12','D1','W1','MN1']
 def default_config():return dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[],channels=dict(desktop=True,sound=True))
@@ -38,6 +40,16 @@ def validate_config(value,known):
  return dict(shared=shared,symbols=clean,channels=copy.deepcopy(channels)),pairs
 
 def same_identity(a,b):return (a.get('account'),a.get('server'))==(b.get('account'),b.get('server')) and str(a.get('terminal_data_path','')).replace('\\','/').casefold().rstrip('/')==str(b.get('terminal_data_path','')).replace('\\','/').casefold().rstrip('/')
+def config_symbols(value):return [row['symbol'] for row in value.get('symbols',[]) if isinstance(row,dict) and isinstance(row.get('symbol'),str)] if isinstance(value,dict) and isinstance(value.get('symbols'),list) else []
+def resolve_alert_symbols(config,ctx):
+ known=ctx['symbols'];preferred=ctx.get('tradable_symbols',known);mapped={};rows=[];seen=set();missing=[]
+ for row in config['symbols']:
+  symbol=row['symbol'];key=symbol_key(symbol);matches=[name for name in preferred if symbol_key(name)==key]
+  actual=symbol if symbol in preferred else key if key in preferred else matches[0] if len(matches)==1 else symbol if symbol in known and not matches else None
+  mapped[symbol]=actual
+  if actual is None:missing.append(symbol)
+  elif actual not in seen:rows.append(dict(row,symbol=actual));seen.add(actual)
+ return dict(config,symbols=rows),mapped,missing
 class MT5NoWickFeed:
  def __init__(self,terminal):self.terminal=terminal
  def snapshot(self,pair,candle):
@@ -53,7 +65,9 @@ class MT5NoWickFeed:
   if mt is None:raise ConnectionError('Connect to MT5 first.')
   account=mt.account_info();info=mt.terminal_info()
   if account is None or info is None:raise ConnectionError('MT5 connection unavailable.')
-  return dict(account=str(account.login),server=account.server,terminal_data_path=info.data_path,broker_connected=bool(info.connected),symbols=[item.name for item in (mt.symbols_get() or [])] if symbols else [])
+  if not account.login or not isinstance(account.server,str) or not account.server.strip() or not isinstance(info.data_path,str) or not info.data_path.strip():raise ConnectionError('Waiting for MT5 account to reconnect.')
+  rows=(mt.symbols_get() or []) if symbols else []
+  return dict(account=str(account.login),server=account.server,terminal_data_path=info.data_path,broker_connected=bool(info.connected),symbols=[item.name for item in rows],tradable_symbols=[item.name for item in rows if getattr(item,'trade_mode',4) in (1,2,4)])
  def read(self,pair):
   context=self.context(False)
   if not context['broker_connected']:raise ConnectionError('MT5 broker disconnected.')
@@ -69,11 +83,17 @@ class NoWickAlerts:
  def __init__(self,feed,path,api_lock,notifier=None,clock=time.time,telegram=None):
   self.feed=feed;self.path=Path(path);self.api_lock=api_lock;self.lock=threading.RLock();self.notifier=notifier or WindowsDesktopNotifier();self.clock=clock;self.drafts={};self.warning='';self.events=deque(maxlen=100);self.queue=deque(maxlen=100);self.running=False;self.phase='stopped';self.message='Select symbols and click Start.';self.pairs=[];self.cursor=0;self.generation=0;self.revision='';self.run_context=None;self.last_context=None;self.last_tick=None;self.active_config=None;self.last_dispatch=None;self.shutdown=threading.Event();self.threads=[]
   self.telegram=telegram or TelegramNotifications(KeyStore(self.path.with_name('no-wick-telegram.bin')));self.phone_queue=deque(maxlen=100);self.last_phone=None
+  self.shared_config=None
   if self.path.exists():
-   try:self.drafts=read_json(self.path,1048576)['drafts'];assert isinstance(self.drafts,dict)
+   try:
+    saved=read_json(self.path,1048576);self.drafts=saved['drafts'];assert isinstance(self.drafts,dict);self.shared_config=saved.get('shared_config')
    except Exception:self.warning='Saved alert drafts could not be read. Monitoring remains stopped.';self.drafts={}
-  self.startup_pending=bool(self.drafts)
- def _event(self,kind,message,**fields):self.events.append(dict(at=int(self.clock()*1000),type=kind,message=message,**fields))
+  self.startup_pending=bool(self.drafts) or self.shared_config is not None
+  self.drawing_store=NotificationDrawings(self.path.with_name('no-wick-drawings.json'))
+  self.history=NoWickHistory(self.path.with_name('no-wick-history.json'))
+ def _event(self,kind,message,**fields):
+  event=dict(at=int(self.clock()*1000),type=kind,message=message,**fields);self.events.append(event)
+  if kind=='detected':self.history.record(event)
  def _key(self,ctx):return json.dumps([ctx['account'],ctx['server'],ctx['terminal_data_path']],separators=(',',':'))
  def _context(self):
   ctx=self.feed.context();self.last_context=ctx;return ctx
@@ -86,10 +106,12 @@ class NoWickAlerts:
   if not same_identity(ctx,expected):raise ValueError('MT5 account or terminal changed. Refresh before applying alerts.')
   return ctx
  def _draft(self,ctx):
-  value=copy.deepcopy(self.drafts.get(self._key(ctx),default_config()))
+  legacy=self.drafts.get(self._key(ctx))
+  if not config_symbols(legacy):legacy=next((value for value in reversed(list(self.drafts.values())) if config_symbols(value)),default_config())
+  value=copy.deepcopy(self.shared_config if self.shared_config is not None else legacy)
   if not isinstance(value,dict):self.warning='Invalid saved alert draft; showing defaults.';return default_config()
   if isinstance(value.get('channels'),dict) and 'push' in value['channels']:value['channels']=dict(desktop=True,sound=bool(value['channels'].get('sound',True)))
-  try:return validate_config(value,ctx['symbols'])[0]
+  try:return validate_config(value,config_symbols(value))[0]
   except ValueError:self.warning='Saved settings are invalid or broker symbols changed. Showing defaults; current monitoring is unchanged.';return default_config()
  def status(self):
   with self.api_lock,self.lock:
@@ -100,16 +122,23 @@ class NoWickAlerts:
     if self.last_context:connection.update(self.last_context);config=self._draft(self.last_context)
     connection.update(connected=False,message=str(error))
    public=[{key:p[key] for key in ('symbol','timeframe','direction','state')} for p in self.pairs]
-   return dict(telegram=self.telegram.status(),connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue)+len(self.phone_queue),events=list(self.events)),config=config,symbols=symbols,frames=FRAMES,warning=self.warning)
+   events=self.history.recent(self.clock())+[event for event in self.events if event['type']!='detected']
+   events.sort(key=lambda event:event['at'])
+   _,mapping,missing=resolve_alert_symbols(config,dict(connection,symbols=symbols))
+   return dict(telegram=self.telegram.status(),connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue)+len(self.phone_queue),events=events),config=config,symbol_mapping=mapping,unavailable_symbols=missing,symbols=symbols,frames=FRAMES,warning=self.warning or self.history.warning)
+ def _configured(self,body,ctx):
+  value=body.get('config');names=config_symbols(value)
+  if any(not 0<len(name)<=128 for name in names):raise ValueError('Choose valid broker symbol names.')
+  return validate_config(value,names)[0]
  def save(self,body):
   with self.api_lock,self.lock:
-   ctx=self._identity(body);config,_=validate_config(body.get('config'),ctx['symbols']);drafts=copy.deepcopy(self.drafts);drafts[self._key(ctx)]=config;atomic(self.path,dict(version=1,drafts=drafts));self.drafts=drafts;self.warning='';return self.status()
+   ctx=self._identity(body);config=self._configured(body,ctx);drafts=copy.deepcopy(self.drafts);drafts[self._key(ctx)]=config;atomic(self.path,dict(version=2,drafts=drafts,shared_config=config));self.drafts=drafts;self.shared_config=config;self.warning='';return self.status()
  def start(self,body):
   with self.api_lock,self.lock:
    if self.shutdown.is_set():raise ValueError('Server is shutting down.')
-   ctx=self._identity(body);config,pairs=validate_config(body.get('config'),ctx['symbols'])
+   ctx=self._identity(body);configured=self._configured(body,ctx);config,_,missing=resolve_alert_symbols(configured,ctx);config,pairs=validate_config(config,ctx['symbols'])
    if not ctx.get('broker_connected',True):raise ValueError('Connect MT5 to its broker before Start.')
-   if not pairs:raise ValueError('Select at least one symbol.')
+   if not pairs:raise ValueError('Select at least one symbol available on the connected account. Unavailable symbols remain saved.')
    if config['channels'].get('telegram') and not self.telegram.status()['configured']:raise ValueError('Save your Telegram connection first.')
    self.save(body);self.startup_pending=False;self.generation+=1;self.queue.clear();self.phone_queue.clear();self.running=True;self.phase='running';self.revision=secrets.token_hex(12);self.run_context=ctx;self.active_config=config;self.cursor=0;self.last_tick=self.clock();self.pairs=[dict(**p,closed=0,forming=0,watermark=0,observed=None,state='Establishing a fresh baseline') for p in pairs];self.message='Monitoring new closed candles in the TradeTrace server. Browser may close.';self._event('started',self.message);return self.status()
  def stop(self,body):
@@ -118,12 +147,18 @@ class NoWickAlerts:
  def _stop(self,message):self.running=False;self.phase='stopped';self.message=message;self.generation+=1;self.queue.clear();self.phone_queue.clear();self._event('stopped',message)
  def test(self,body):
   with self.api_lock,self.lock:
-   ctx=self._identity(body,True);config,_=validate_config(body.get('config'),ctx['symbols'])
+   ctx=self._identity(body,True);config=self._configured(body,ctx)
    if len(self.queue)>=100:raise ValueError('Notification queue is full. Wait before sending a test.')
    self.queue.append(dict(test=True,generation=self.generation,at=self.clock(),channels=config['channels'],message='TradeTrace notification test. No Wick alerts can run with the browser closed.'));self._event('test_requested','Desktop test queued.');return self.status()
  def _baseline(self):
   for pair in self.pairs:pair.update(closed=0,forming=0,observed=None,state='Reconnecting; fresh baseline required')
   self.generation+=1;self.queue.clear();self.phone_queue.clear()
+ def _context_changed(self,ctx):
+  self._baseline();self.phase='paused';self.message='MT5 account or terminal changed. Waiting for the monitored account to return, or saved No Wick settings for the connected account.'
+  config=self._draft(ctx)
+  if config and ctx.get('broker_connected',True):
+   try:self.start(dict(expected_account=ctx['account'],expected_server=ctx['server'],expected_terminal_data_path=ctx['terminal_data_path'],config=config))
+   except Exception as error:self.phase='paused';self.message='Waiting for valid No Wick settings on the connected account: '+str(error)
  def tick(self):
   with self.api_lock,self.lock:
    if self.startup_pending and not self.shutdown.is_set():
@@ -131,7 +166,7 @@ class NoWickAlerts:
     except Exception:return
     if not ctx.get('broker_connected',True):return
     self.startup_pending=False
-    config=self.drafts.get(self._key(ctx))
+    config=self._draft(ctx)
     if config:
      try:self.start(dict(expected_account=ctx['account'],expected_server=ctx['server'],expected_terminal_data_path=ctx['terminal_data_path'],config=config))
      except Exception as error:
@@ -141,8 +176,11 @@ class NoWickAlerts:
    if self.last_tick is not None and (now<self.last_tick or now-self.last_tick>30):self._baseline();self._event('gap','Polling gap: missed candles skipped.')
    self.last_tick=now;pair=self.pairs[self.cursor];self.cursor=(self.cursor+1)%len(self.pairs)
    try:
+    ctx=self.feed.context(False)
+    if not ctx.get('broker_connected',True):raise ConnectionError('MT5 broker disconnected.')
+    if not same_identity(ctx,self.run_context):self._context_changed(ctx);return
     data=self.feed.read(pair)
-    if not same_identity(data,self.run_context):self._stop('MT5 account or terminal changed. Explicit Start required.');return
+    if not same_identity(data,self.run_context):self._context_changed(data);return
     quote=data['quote_time']
     if not isinstance(quote,(int,float)) or not math.isfinite(quote) or not -5<=now-quote<=30:raise ValueError('Waiting for fresh broker quotes.')
     bars=data['bars']
@@ -163,7 +201,7 @@ class NoWickAlerts:
     if len(self.queue)>=100:self._event('dropped','Notification queue full.',symbol=pair['symbol'],timeframe=pair['timeframe']);return
     chart=None
     if self.active_config['channels'].get('telegram') and callable(getattr(self.feed,'snapshot',None)):
-     try:chart=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,close_time=opened,broker_time_offset=data.get('broker_time_offset',0),bars=self.feed.snapshot(pair,closed))
+     try:chart=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,close_time=opened,broker_time_offset=data.get('broker_time_offset',0),bars=self.feed.snapshot(pair,closed),drawings=self.drawing_store.snapshot(pair['symbol']))
      except Exception:self._event('chart_unavailable','Chart history unavailable; Telegram will receive text only.')
     self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
    except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
@@ -175,7 +213,7 @@ class NoWickAlerts:
     if self.last_tick is not None and (now<self.last_tick or now-self.last_tick>30):self._baseline();self._event('gap','Old pre-sleep notifications skipped.');return
     try:ctx=self.feed.context(False)
     except Exception:self._baseline();self.phase='paused';self.message='MT5 unavailable; waiting for fresh candles.';return
-    if not same_identity(ctx,self.run_context):self._stop('MT5 account or terminal changed. Explicit Start required.');return
+    if not same_identity(ctx,self.run_context):self._context_changed(ctx);return
     if not ctx.get('broker_connected',True):self._baseline();self.phase='paused';self.message='MT5 broker disconnected; waiting for fresh candles.';return
    if self.last_dispatch is not None and 0<=now-self.last_dispatch<2:return
    batch=[]

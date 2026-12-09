@@ -10,7 +10,8 @@ async function run(){
   const connection={connected:true,account:'123',server:'Test-Demo',terminal_data_path:'C:/MT5/data',message:'Connected'};let polls=0,otherAccount=false,newAlert=false;
   const now=Date.now(),event={...connection,type:'detected',symbol:'EURUSD',timeframe:'M15',direction:'BULL',at:now-120000,candle:now-900000,message:'EURUSD alert'};
   await page.route('**/api/no-wick-alerts/**',async route=>{
-   const action=new URL(route.request().url()).pathname.split('/').at(-1);actions.push(action);polls++;
+   const action=new URL(route.request().url()).pathname.split('/').at(-1);actions.push(action);
+   if(action==='drawings'){await route.fulfill({json:{saved:true,count:0}});return;}polls++;
    await route.fulfill({json:{connection:{...connection,account:otherAccount?'999':'123'},state:{phase:'running',revision:'r1',queued:0,pairs:[],events:[...(newAlert?[{...event,timeframe:'H4',at:now}]:[]),event,{...event,symbol:'GBPUSD',timeframe:'H1',direction:'BEAR',at:now-60000},{...event,at:now-180000},{...event,account:'999'},{...event,type:'test_requested'},{...event,symbol:'EXPIRED',at:now-86400001}]},config:{shared:{timeframes:['M15'],direction:'BOTH'},symbols:[],channels:{desktop:true,sound:true,telegram:false}},symbols:['EURUSD','GBPUSD'],frames:['M15','H1']}});
   });
   await page.goto(url);await page.locator('#nav-terminal').click();
@@ -27,10 +28,11 @@ async function run(){
   await page.waitForTimeout(3300);assert.ok(polls>previousPolls);assert.equal(await item.evaluate(n=>n===document.activeElement),true,'Status polling preserves watchlist menu focus');await page.keyboard.press('Escape');
   await recent.first().focus();await page.evaluate(()=>{window.focusedRecent=document.activeElement;});newAlert=true;await page.waitForFunction(()=>document.querySelectorAll('.terminal-recent-no-wick-row').length===3);assert.equal(await page.evaluate(()=>window.focusedRecent===document.activeElement),true,'A new alert preserves focus on a retained recent item');
   await page.screenshot({path:path.join(root,'work/recent-no-wick-desktop.png')});
-  otherAccount=true;await page.waitForFunction(()=>document.querySelectorAll('.terminal-recent-no-wick-row').length===0);assert.equal(await page.locator('[data-watch-alert="EURUSD"]').isVisible(),false);
+  otherAccount=true;await page.waitForTimeout(2600);assert.equal(await recent.count(),3,'Recent detections remain visible after switching accounts');assert.equal(await page.locator('[data-watch-alert="EURUSD"]').isVisible(),true);
+  assert.match(await recent.first().textContent(),/Test-Demo \/ 123/,'Original detection account remains visible');
   otherAccount=false;await recent.first().waitFor();
   await page.locator('#terminal-practice').click();assert.equal(await page.locator('#terminal-recent-no-wick').isVisible(),false,'Live alerts are hidden in replay');assert.equal(await page.locator('[data-watch-alert="EURUSD"]').isVisible(),false);await page.locator('#terminal-practice').click();
-  assert.deepEqual([...new Set(actions)],['status'],'Feature does not start monitoring or send tests');assert.deepEqual(errors,[]);
+  assert.ok(actions.every(action=>['status','drawings'].includes(action)),'Feature only reads status or saves local drawing copies; never starts monitoring or sends tests');assert.deepEqual(errors,[]);
   console.log('Recent No Wick passed: closed-dialog polling, recency/order/deduplication, list navigation, badges, collapsed groups, account isolation, focus and replay.');
  }finally{await browser?.close();if(server.exitCode===null&&server.signalCode===null){const stopped=once(server,'exit');server.kill();await stopped;}}
 }

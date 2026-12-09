@@ -15,10 +15,9 @@
   }
   const colors={red:'#ed6a79',orange:'#efa85e',yellow:'#e6ca66',green:'#70cda8',blue:'#78a7ff',purple:'#b596ed'};
   function recentAlerts(events,connection,now=Date.now()){
-    if(!connection?.account||!connection?.server)return [];
     const seen=new Set();
-    return (Array.isArray(events)?events:[]).filter(e=>e&&e.type==='detected'&&typeof e.symbol==='string'&&e.symbol&&/^(MN|M|H|D|W|S)[1-9][0-9]*$/.test(e.timeframe)&&['BULL','BEAR'].includes(e.direction)&&Number.isFinite(e.at)&&now-e.at>=-5000&&now-e.at<=86400000&&String(e.account)===String(connection.account)&&e.server===connection.server&&e.terminal_data_path===connection.terminal_data_path)
-      .sort((a,b)=>b.at-a.at).filter(e=>{const key=JSON.stringify([e.symbol,e.timeframe,e.direction]);if(seen.has(key))return false;seen.add(key);return true;});
+    return (Array.isArray(events)?events:[]).filter(e=>e&&e.type==='detected'&&typeof e.symbol==='string'&&e.symbol&&/^(MN|M|H|D|W|S)[1-9][0-9]*$/.test(e.timeframe)&&['BULL','BEAR'].includes(e.direction)&&Number.isFinite(e.at)&&now-e.at>=-5000&&now-e.at<=86400000&&e.account!=null&&typeof e.server==='string')
+      .sort((a,b)=>b.at-a.at).filter(e=>{const key=JSON.stringify([symbolKey(e.symbol),e.timeframe,e.direction]);if(seen.has(key))return false;seen.add(key);return true;});
   }
   function alertAge(at,now=Date.now()){const minutes=Math.max(0,Math.floor((now-at)/60000));return minutes<1?'just now':minutes<60?minutes+'m ago':Math.floor(minutes/60)+'h ago';}
   const record=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
@@ -251,9 +250,9 @@
         item.select.firstChild.textContent=actual||symbol;item.select.disabled=!actual;item.select.title=!actual?'Unavailable or ambiguous on this account’s broker; kept in your global watchlist.':actual===symbol?'Open '+symbol:'Open '+actual+' on this account (saved as '+symbol+').';
         item.flag.dataset.flag=flag;item.flag.textContent=flag?'⚑':'⚐';item.flag.style.color=colors[flag]||'';item.flag.title=flag?symbol+' · '+flag+' flag':'Flag '+symbol;item.flag.setAttribute('aria-label','Flag '+symbol+': '+(flag||'no flag'));
         item.price.textContent=!context.replay&&Number.isFinite(quote?.bid)?Number(quote.bid).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:8}):'—';
-        const recent=!context.replay&&context.recentAlerts?.find(e=>e.symbol===actual);
+        const recent=!context.replay&&context.recentAlerts?.find(e=>symbolKey(e.symbol)===symbolKey(actual));
         item.alert.hidden=!recent;
-        if(recent){item.alert.dataset.direction=recent.direction;item.alert.textContent=(recent.direction==='BULL'?'↑ ':'↓ ')+recent.timeframe+' · '+alertAge(recent.at);item.alert.title='No Wick · '+(recent.direction==='BULL'?'Bullish':'Bearish')+' · '+new Date(recent.at).toLocaleString();}
+        if(recent){item.alert.dataset.direction=recent.direction;item.alert.textContent=(recent.direction==='BULL'?'↑ ':'↓ ')+recent.timeframe+' · '+alertAge(recent.at);item.alert.title='No Wick · '+(recent.direction==='BULL'?'Bullish':'Bearish')+' · '+new Date(recent.at).toLocaleString()+' · '+recent.server+' / '+recent.account;}
       }
     }
   }
