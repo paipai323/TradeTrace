@@ -91,7 +91,7 @@ function showJournalView(view){
   journalView=view;
   try{localStorage.setItem('tradetrace.last-view',view);}catch(_){/* Navigation remains available. */}
   $('terminal-pane').hidden=view!=='terminal';
-  $('journal-pane').hidden=view==='replay'||view==='terminal';$('replay-pane').hidden=view!=='replay';$('calendar-panel').hidden=view!=='calendar';
+  $('journal-pane').hidden=view==='replay'||view==='terminal';$('replay-pane').hidden=view!=='replay';if(view==='replay'){refreshReplaySymbolDrawings();draw();}$('calendar-panel').hidden=view!=='calendar';
   for(const name of ['journal','calendar','replay','terminal'])$('nav-'+name).classList.toggle('selected',name===view);
   placeReplay();
   if(view!=='replay'&&$('journal-inline-replay').hidden)pause();
@@ -186,6 +186,15 @@ async function openJournalTrade(position){
     journalSavedVersion=entry.updated||null;
     let draft=entry.draft&&entry.draft.base_updated===journalSavedVersion?entry.draft:null;
     try{const local=JSON.parse(localStorage.getItem(draftKey(account,position)));if(local?.base_updated===journalSavedVersion&&typeof local.review?.notes==='string'&&(!draft||local.updated>draft.updated))draft=local;}catch(_){}
+    const checklist=$('journal-no-wick-checklist'), checks=entry.no_wick_checklist;
+    const readout=$('journal-no-wick-m5-readout');
+    readout.textContent=entry.no_wick_m5_readout||'';
+    readout.hidden=!entry.no_wick_m5_readout;
+    checklist.hidden=!checks&&!entry.no_wick_m5_readout;
+    checklist.querySelector('ul').hidden=!checks;
+    checklist.querySelector('ul').replaceChildren(...(checks?[
+      ['trend','Trend'],['confluence','Confluence'],['news','Red-folder news'],['entry','Entry confirmation']
+    ].filter(([key])=>Object.hasOwn(checks,key)).map(([key,label])=>element('li',label+' — '+(checks[key]?'Checked':'Unchecked'))):[]));
     renderConditionEntryCards($('journal-trade-condition-entries').querySelector('div'),entry.condition_entries||[]);$('journal-trade-condition-entries').hidden=!entry.condition_entries?.length;
     const trade=entry.trade,review=draft?draft.review:entry.review||{};
     $('journal-empty').hidden=true;$('journal-form').hidden=false;

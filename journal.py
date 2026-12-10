@@ -76,6 +76,9 @@ class Journal:
             id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id),
             order_ticket TEXT NOT NULL, position TEXT, created TEXT NOT NULL, payload TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS condition_entries_account ON condition_entries(account,created);
+          CREATE TABLE IF NOT EXISTS no_wick_checklists (
+            account TEXT NOT NULL, ticket_kind TEXT NOT NULL, ticket TEXT NOT NULL,
+            checks TEXT NOT NULL, PRIMARY KEY(account,ticket_kind,ticket));
           CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY,value TEXT);
           CREATE TABLE IF NOT EXISTS protection_levels (
             id INTEGER PRIMARY KEY, account TEXT NOT NULL, symbol TEXT NOT NULL,
@@ -164,10 +167,27 @@ class Journal:
             images = [dict(image) for image in con.execute('SELECT id,name,mime FROM images WHERE account=? AND position=?', (account,position))]
             draft=con.execute('SELECT review,updated,base_updated FROM drafts WHERE account=? AND position=?',(account,position)).fetchone()
             saved_draft=dict(review=json.loads(draft['review']),updated=draft['updated'],base_updated=draft['base_updated']) if draft else None
-            return dict(trade=json.loads(row['snapshot']), review=json.loads(row['review']), updated=row['updated'], images=images,draft=saved_draft,
+            trade = json.loads(row['snapshot'])
+            checklist = con.execute("""SELECT checks FROM no_wick_checklists WHERE account=?
+                AND ((ticket_kind='order' AND ticket=?) OR (ticket_kind='deal' AND ticket=?))
+                ORDER BY ticket_kind DESC LIMIT 1""",
+                (account, str(trade.get('entry_order', '')), str(trade.get('entry_deal', '')))).fetchone()
+            checks = json.loads(checklist['checks']) if checklist else {}
+            m5_readout = checks.pop('m5_readout', None)
+            return dict(trade=trade, review=json.loads(row['review']), updated=row['updated'], images=images,draft=saved_draft,
+                        no_wick_checklist=checks or None, no_wick_m5_readout=m5_readout,
                         condition_entries=[dict(id=item['id'], created=item['created'], **json.loads(item['payload']))
                             for item in con.execute('SELECT * FROM condition_entries WHERE account=? AND position=? ORDER BY created', (account,position))])
 
+
+    def record_no_wick_checklist(self, login, server, order, deal, checks):
+        account = json.dumps([str(login), server], separators=(',', ':'))
+        kind, ticket = ('order', order) if order else ('deal', deal)
+        if not ticket:
+            raise ValueError('The broker did not return an opening ticket.')
+        with self.db() as con:
+            con.execute('INSERT OR IGNORE INTO no_wick_checklists VALUES (?,?,?,?)',
+                        (account, kind, str(ticket), json.dumps(checks)))
 
     def record_condition_entry(self, entry_id, login, server, currency, payload):
         """Store a separate immutable execution snapshot; never create a closed trade or edit a review."""

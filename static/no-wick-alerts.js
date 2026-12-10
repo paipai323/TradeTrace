@@ -65,6 +65,16 @@
  const rememberBrowserSound=()=>{try{localStorage.setItem('tradetrace.noWickBrowserSound',String(browserSound.enabled));}catch(_){}};
  el('browser-sound').onchange=async()=>{if(el('browser-sound').checked)await browserSound.enable();else browserSound.disable();rememberBrowserSound();load();};
  el('browser-sound-test').onclick=async()=>{const playing=browserSound.test(document.getElementById('terminal-symbol').value||'EURUSD');el('browser-sound').checked=true;rememberBrowserSound();await playing;load();};
+ let unlockingAudio=false;
+ async function restoreBrowserAudio(event){
+  if(!event.isTrusted||!browserSound.enabled||browserSound.context?.state==='running'||unlockingAudio)return;
+  if(event.target.closest?.('#no-wick-alerts-browser-sound-test, #no-wick-alerts-browser-sound'))return;
+  unlockingAudio=true;
+  try{await browserSound.enable();}
+  finally{unlockingAudio=false;}
+ }
+ document.addEventListener('click',restoreBrowserAudio);
+ document.addEventListener('keydown',restoreBrowserAudio);
  const labels={BOTH:'Both directions',BULL:'Bullish only',BEAR:'Bearish only'};
  const node=(tag,value='',className='')=>{const e=document.createElement(tag);e.textContent=value;if(className)e.className=className;return e;};
  async function api(action,body={}){if(action==='start'&&document.getElementById('terminal-pane').classList.contains('is-replay'))throw Error('Switch to Live mode to start live candle alerts.');const response=await fetch('/api/no-wick-alerts/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Replay-Token':document.querySelector('meta[name=replay-token]').content},body:JSON.stringify(body)});const value=await response.json();if(!response.ok||value.error)throw Error(value.error||'No Wick request failed.');return value;}

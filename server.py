@@ -305,6 +305,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = bridge.history(start, end)
             elif self.path == '/api/replay':
                 result = bridge.replay(str(body['id']), body.get('context_minutes', 'auto'), body.get('candle_timeframe','M1'), body.get('after_minutes',60))
+            elif self.path == '/api/replay/history':
+                result = bridge.replay_history(str(body['id']), body['account'], body['server'],
+                                               body['timeframe'], body['direction'], body['boundary'])
             elif self.path == '/api/verify':
                 result = bridge.verify(str(body['id']))
             elif self.path == '/api/connect-native':

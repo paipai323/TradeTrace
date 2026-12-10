@@ -305,7 +305,7 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 
 .terminal-drawing-style{flex:0 0 auto;display:flex;align-items:center;margin:0}.terminal-drawing-style .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.terminal-drawing-style select{width:104px;font-size:10px;padding:7px 6px;cursor:pointer}
 
-#terminal-line-text-dialog{width:min(420px,calc(100vw - 32px));max-height:80dvh;padding:20px;background:#142233;border:1px solid #415770;border-radius:9px;color:#dce8f5}#terminal-line-text-dialog::backdrop{background:#0008}#terminal-line-text-form label{display:grid;gap:8px;font-size:12px}#terminal-line-text-input{width:100%;box-sizing:border-box}#terminal-line-text-form>div{display:flex;gap:8px;margin-top:15px}#terminal-line-text-form p{font-size:11px;line-height:1.5}
+:is(#terminal-line-text-dialog,#replay-text-dialog){width:min(420px,calc(100vw - 32px));max-height:80dvh;padding:20px;background:#142233;border:1px solid #415770;border-radius:9px;color:#dce8f5}:is(#terminal-line-text-dialog,#replay-text-dialog)::backdrop{background:#0008}:is(#terminal-line-text-form,#replay-text-form) label{display:grid;gap:8px;font-size:12px}:is(#terminal-line-text-input,#replay-drawing-text){width:100%;box-sizing:border-box}:is(#terminal-line-text-form,#replay-text-form)>div{display:flex;gap:8px;margin-top:15px}:is(#terminal-line-text-form,#replay-text-form) p{font-size:11px;line-height:1.5}
 
 #terminal-chart-options .terminal-broker-visibility{display:flex;align-items:flex-start;gap:8px;line-height:1.5}#terminal-chart-options .terminal-broker-visibility input{flex:0 0 14px;width:14px;height:14px;margin:2px 0 0;padding:0}
 
@@ -447,8 +447,16 @@ body:has(#terminal-pane:not([hidden])).terminal-connection-open main>#status{dis
 
 .terminal-sidebar-tabs{margin:0 0 14px;padding:4px 0}
 
-.terminal-drawing-color{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:#aebfd5;margin:0}#terminal-pane .terminal-drawing-color input{width:30px;height:30px;padding:2px;cursor:pointer;border:1px solid #35475e;border-radius:5px;background:#172336}
+.terminal-drawing-color{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:#aebfd5;margin:0}:is(#terminal-pane,.replay-drawing-toolbar) .terminal-drawing-color input{width:30px;height:30px;padding:2px;cursor:pointer;border:1px solid #35475e;border-radius:5px;background:#172336}
 
-.terminal-drawing-color-presets{display:inline-flex;align-items:center;gap:3px}#terminal-pane .terminal-drawing-color-presets button{width:20px;height:20px;min-width:20px;padding:0;border:2px solid transparent;border-radius:50%;background:var(--drawing-swatch)}#terminal-pane .terminal-drawing-color-presets button[aria-pressed=true]{border-color:#ffffff;box-shadow:0 0 0 1px #73869c}#terminal-pane .terminal-drawing-color-presets button:disabled{opacity:.35;cursor:not-allowed}
+.terminal-drawing-color-presets{display:inline-flex;align-items:center;gap:3px}:is(#terminal-pane,.replay-drawing-toolbar) .terminal-drawing-color-presets button{width:20px;height:20px;min-width:20px;padding:0;border:2px solid transparent;border-radius:50%;background:var(--drawing-swatch)}:is(#terminal-pane,.replay-drawing-toolbar) .terminal-drawing-color-presets button[aria-pressed=true]{border-color:#ffffff;box-shadow:0 0 0 1px #73869c}:is(#terminal-pane,.replay-drawing-toolbar) .terminal-drawing-color-presets button:disabled{opacity:.35;cursor:not-allowed}
 
 .terminal-review-blocker{font-size:11px;line-height:1.5;color:#e8bd78;margin:8px 0}
+
+#terminal-no-wick-checklist{margin:10px 0;padding:8px 10px;border:1px solid #33435b;border-radius:7px;background:#111a28;font-size:11px}
+#terminal-no-wick-checklist summary{cursor:pointer;color:#dce8f5}
+#terminal-no-wick-checklist summary span{margin-left:5px;color:#94a7bf;font-size:10px}
+#terminal-ticket #terminal-no-wick-checklist label{display:flex;align-items:flex-start;gap:7px;margin:8px 0 0;line-height:1.4}
+#terminal-ticket #terminal-no-wick-checklist input{width:auto;margin:1px 0 0;flex:none;accent-color:#70e4c2}
+#terminal-no-wick-m5-status{display:block;margin:4px 0 0 20px;color:#a6b7cc;line-height:1.4}
+#terminal-no-wick-m5-status.loss{color:#f18d9b;font-weight:600}

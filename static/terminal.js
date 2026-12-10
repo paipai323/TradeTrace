@@ -168,13 +168,46 @@
   applyLayout(saved.settings);
   function invalidate(clear=true){ticketRevision++;preview=null;clearTimeout(expiryTimer);el('submit').hidden=true;if(clear)el('order-summary').replaceChildren();updateTicket();}
   function quoteTimestamp(data){return data?.quote_time_utc??data?.quote_time;}
+  let noWickChecklistScope='';
+  function clearNoWickChecklist(){
+    for(const input of el('no-wick-checklist').querySelectorAll('input'))input.checked=false;
+  }
+  function noWickM5Readout(fresh){
+    const candle=fresh&&Number.isFinite(market?.closed_m5?.closed_at)?market.closed_m5:null;
+    const direction=A.noWickDirection(candle);
+    const opposing=direction===(el('side').value==='BUY'?'BEAR':'BULL');
+    let message='Last closed M5: unavailable';
+    if(candle){
+      const closed=new Date(candle.closed_at*1000).toISOString().slice(11,16)+' UTC';
+      const label=opposing?'Opposing '+(direction==='BEAR'?'bearish':'bullish')+' No Wick':'No opposing No Wick';
+      message='Last closed M5 ('+closed+'): '+label;
+    }
+    return {message,opposing};
+  }
+  function liveQuoteFresh(){
+    const age=Date.now()/1000-quoteTimestamp(market);
+    return age>=-5&&age<=30;
+  }
+  function renderNoWickM5(fresh){
+    const readout=el('no-wick-m5-status'), {message,opposing}=noWickM5Readout(fresh);
+    if(readout.textContent!==message)readout.textContent=message;
+    readout.classList.toggle('loss',opposing);
+  }
+  el('no-wick-checklist').ontoggle=()=>{if(el('no-wick-checklist').open)renderNoWickM5(liveQuoteFresh());};
   function updateTicket(){
+    const checklistScope=JSON.stringify([scope,el('symbol').value,el('side').value]);
+    if(checklistScope!==noWickChecklistScope){
+      noWickChecklistScope=checklistScope;
+      clearNoWickChecklist();
+    }
+    el('no-wick-checklist').hidden=!!(replayMode||editingOrder||editingPosition);
     renderMonitorList();
     el('setup-new').disabled=conditionBusy||submitting||reviewing||closing;
     el('condition-start').disabled=replayMode||!conditionDraftValid||conditionBusy||submitting||reviewing||closing;
     renderConditionComparison();
     el('condition-stop').disabled=!serverMonitorActive()&&!conditionBusy;
-    const fresh=market&&Date.now()/1000-quoteTimestamp(market)<=30&&quoteTimestamp(market)<=Date.now()/1000+5;
+    const fresh=liveQuoteFresh();
+    if(el('no-wick-checklist').open)renderNoWickM5(fresh);
     let blocker=replayMode?'Exit Replay to review a broker order.':!market?'Connect MT5 and wait for chart prices.':!fresh?(quoteTimestamp(market)>Date.now()/1000+5?'Confirming the broker clock from fresh ticks. Keep MT5 connected.':'Waiting for a fresh broker quote. Check MT5 connection and whether the market is open.'):manualExpiryError()|| (invalidCustomSizing()?'Enter an equity risk percentage from 0.01 to 100.':submitting?'The current order is being submitted. Check its result before placing another.':reviewing?'Reviewing this order…':closing?'Finish the current position close or cancellation first.':'');
     if(!blocker&&autoDraftSizing()&&(!ticketEstimate?.auto_volume||ticketEstimate.key!==ticketEstimateKey||!!ticketEstimateError)){
       blocker=!(Number(entryReference())>0)?'Enter a pending entry price to calculate lots.':!(Number(el('sl').value)>0)?'Add a stop loss to calculate '+equitySizingLabel()+' sizing.':ticketEstimateError||'Calculating '+equitySizingLabel()+' lots from your entry and stop loss…';
@@ -982,7 +1015,7 @@
     loading=true;const version=revision;
     try{
       const symbol=el('symbol').value,timeframe=el('timeframe').value;
-      const next=await call('terminal/market',{symbol,timeframe,trend_dashboard:true});if(version!==revision||drawingDrag||zoneDrag||priceAlertDrag||orderDrag||conditionDrag)return;
+      const next=await call('terminal/market',{symbol,timeframe,trend_dashboard:true,include_closed_m5:!editingOrder&&!editingPosition});if(version!==revision||drawingDrag||zoneDrag||priceAlertDrag||orderDrag||conditionDrag)return;
       if(JSON.stringify([next.server,next.account])!==scope){autoReconnectBlocked=true;running=false;liveEquity=null;clearMarket();throw Error('MT5 account changed. Connect again to load its workspace.');}
       market=next;renderEquity(next);renderTrendDashboard(next.trend_alignment);rememberStructureHistory(timeframe,next);loadStructureDrafts();
       const latest=next.bars.map(b=>({time:b[0]/1000,open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]||0}));
@@ -1100,8 +1133,19 @@
     }catch(error){if(version===ticketRevision)el('order-summary').textContent=error.message;}finally{reviewing=false;updateTicket();}
   };
   el('submit').onclick=async()=>{
-    if(!preview||submitting||closing)return;const token=preview;invalidate(false);submitting=true;updateTicket();
-    try{const result=await call('terminal/submit',{preview:token});el('order-summary').replaceChildren(text('strong',`Broker result ${result.retcode}: ${result.comment}`),text('p',result.operation==='position-sltp'?`Position SL / TP amendment result. ${result.message}`:result.operation==='modify'?`Pending amendment result for order ${result.order}. Check the broker order list for final levels. ${result.message}`:result.operation==='pending'?`Pending order ${result.order}. Broker result determines acceptance; this is not a filled position. ${result.message}`:`Order ${result.order} · deal ${result.deal} · filled ${result.volume} at ${result.price}. ${result.message}`));if(result.protection_warning)el('order-summary').append(text('p',result.protection_warning));if(result.journal_warning)el('order-summary').append(text('p',result.journal_warning));else if(result.journal_recorded)el('order-summary').append(text('p','Condition setup saved to journal.'));if(result.operation==='pending'){selectTradeTab('pending');for(const field of ['order-price','sl','tp'])el(field).value='';updateOrderHint();syncDraftLines();}}
+    if(!preview||submitting||closing)return;
+    const body={preview};
+    if(!editingOrder&&!editingPosition){
+      const checks=Object.fromEntries([...el('no-wick-checklist').querySelectorAll('[data-no-wick-check]')]
+        .map(input=>[input.dataset.noWickCheck,input.checked]));
+      if(Object.values(checks).some(Boolean))body.no_wick_checklist=checks;
+      const shown=el('no-wick-checklist').open?el('no-wick-m5-status').textContent:'';
+      body.no_wick_m5_readout=shown||noWickM5Readout(liveQuoteFresh()).message;
+    }
+    invalidate(false);submitting=true;updateTicket();
+    try{const result=await call('terminal/submit',body);
+      if([10008,10009,10010].includes(result.retcode)&&!editingOrder&&!editingPosition)clearNoWickChecklist();
+      el('order-summary').replaceChildren(text('strong',`Broker result ${result.retcode}: ${result.comment}`),text('p',result.operation==='position-sltp'?`Position SL / TP amendment result. ${result.message}`:result.operation==='modify'?`Pending amendment result for order ${result.order}. Check the broker order list for final levels. ${result.message}`:result.operation==='pending'?`Pending order ${result.order}. Broker result determines acceptance; this is not a filled position. ${result.message}`:`Order ${result.order} · deal ${result.deal} · filled ${result.volume} at ${result.price}. ${result.message}`));if(result.protection_warning)el('order-summary').append(text('p',result.protection_warning));if(result.no_wick_checklist_warning)el('order-summary').append(text('p',result.no_wick_checklist_warning));if(result.journal_warning)el('order-summary').append(text('p',result.journal_warning));else if(result.journal_recorded)el('order-summary').append(text('p','Condition setup saved to journal.'));if(result.operation==='pending'){selectTradeTab('pending');for(const field of ['order-price','sl','tp'])el(field).value='';updateOrderHint();syncDraftLines();}}
     catch(error){el('order-summary').textContent=error.message+' Check MT5 before retrying.';}finally{submitting=false;updateTicket();refresh();}
   };
   el('journal').onclick=()=>{if(typeof allowJournalSwitch==='function'&&!allowJournalSwitch())return;document.getElementById('journal-search').value=el('symbol').value;showJournalView('journal');};

@@ -18,6 +18,22 @@ class ReconstructionTests(unittest.TestCase):
         saved = patch('journal.Journal.saved_levels', return_value={})
         self.saved_levels = saved.start()
         self.addCleanup(saved.stop)
+
+    def test_replay_history_pages_use_account_and_closed_candle_boundaries(self):
+        bridge = Bridge()
+        bridge.account, bridge.server = 123, 'TestBroker'
+        bridge.trades = {'77': dict(symbol='EURUSD', start=690000, end=750000)}
+        bars = [dict(time=t, open=1, high=2, low=1, close=2) for t in (540, 600, 660, 720, 780, 840, 900)]
+        bridge.mt = Row(account_info=lambda: Row(login=123, server='TestBroker'),
+                        TIMEFRAME_M1=1, copy_rates_from=Mock(return_value=bars),
+                        copy_rates_range=Mock(return_value=bars))
+        earlier = bridge.replay_history('77', '123', 'TestBroker', 'M1', 'earlier', 660000)
+        self.assertEqual([bar[0] for bar in earlier['bars']], [540000, 600000])
+        with patch('core.time.time', return_value=910):
+            later = bridge.replay_history('77', '123', 'TestBroker', 'M1', 'later', 750000)
+        self.assertEqual([bar[0] for bar in later['bars']], [780000, 840000])
+        with self.assertRaisesRegex(ValueError, 'account'):
+            bridge.replay_history('77', '456', 'TestBroker', 'M1', 'later', 750000)
     def test_automatic_history_selects_latest_80_completed_candles(self):
         b=Bridge();b.account=123;b.server='TestBroker'
         b.trades={'77':dict(id='77',symbol='EURUSD',side='BUY',start=10000000,end=10010000,entry=1.1,exit=1.11,order=2)}

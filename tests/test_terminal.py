@@ -6,6 +6,33 @@ from terminal import Terminal
 
 
 class TerminalTests(unittest.TestCase):
+    def test_no_wick_checklist_is_optional_and_saved_after_acceptance(self):
+        journal = Mock()
+        self.terminal.bridge.journal = journal
+        self.terminal.submit(self.terminal.preview(self.body))
+        journal.record_no_wick_checklist.assert_not_called()
+        checks = dict(trend=True, confluence=False, news=True)
+        result = self.terminal.submit(dict(self.terminal.preview(self.body), no_wick_checklist=checks))
+        journal.record_no_wick_checklist.assert_called_once_with(123, 'Demo', 42, self.mt.order_send.return_value.deal, checks)
+        self.assertTrue(result['no_wick_checklist_saved'])
+        entry_checks = dict(trend=False, confluence=False, news=False, entry=True)
+        result = self.terminal.submit(dict(self.terminal.preview(self.body), no_wick_checklist=entry_checks))
+        journal.record_no_wick_checklist.assert_called_with(123, 'Demo', 42, self.mt.order_send.return_value.deal, entry_checks)
+        self.assertTrue(result['no_wick_checklist_saved'])
+        journal.record_no_wick_checklist.side_effect = OSError('disk full')
+        result = self.terminal.submit(dict(self.terminal.preview(self.body), no_wick_checklist=checks))
+        self.assertIn('do not resend', result['no_wick_checklist_warning'])
+        self.assertEqual(self.mt.order_send.call_count, 4)
+
+    def test_no_wick_readout_is_saved_when_no_boxes_are_checked(self):
+        journal = Mock()
+        self.terminal.bridge.journal = journal
+        readout = 'Last closed M5 (12:15 UTC): Opposing bearish No Wick'
+        result = self.terminal.submit(dict(self.terminal.preview(self.body), no_wick_m5_readout=readout))
+        journal.record_no_wick_checklist.assert_called_once_with(
+            123, 'Demo', 42, self.mt.order_send.return_value.deal, {'m5_readout': readout})
+        self.assertTrue(result['no_wick_checklist_saved'])
+
     def test_symbol_list_identifies_tradable_account_variants(self):
         self.mt.symbols_get.return_value=[Row(name='EURUSD',visible=True,trade_mode=0),Row(name='EURUSDc',visible=True,trade_mode=4),Row(name='GBPUSD',visible=False,trade_mode=3)]
         result=self.terminal.symbols()
@@ -388,6 +415,19 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(result['bars'],[[1000000,1.1,1.2,1,1.15,42]])
         self.assertEqual(result['tick_size'],.00001)
         self.assertTrue(result['trading_allowed'])
+        closed = dict(time=int(self.tick.time)-600, open=1.1, high=1.1, low=1.0, close=1.05, tick_volume=42)
+        forming = dict(closed, time=closed['time']+300, open=1.05)
+        self.mt.copy_rates_from_pos.return_value=[closed, forming]
+        result = self.terminal.market(dict(symbol='EURUSD', timeframe='M5', include_closed_m5=True))
+        self.assertEqual(result['closed_m5']['open'], closed['open'])
+        self.assertEqual(result['closed_m5']['closed_at'], closed['time']+300)
+        self.mt.copy_rates_from_pos.assert_called_with('EURUSD', 5, 0, 1000)
+        self.mt.TIMEFRAME_H1=60
+        self.mt.copy_rates_from_pos.side_effect=[[forming], [closed]]
+        result = self.terminal.market(dict(symbol='EURUSD', timeframe='H1', include_closed_m5=True))
+        self.assertEqual(result['closed_m5']['close'], closed['close'])
+        self.mt.copy_rates_from_pos.assert_called_with('EURUSD', 5, 1, 1)
+        self.mt.copy_rates_from_pos.side_effect=None
         position = self.position_fixture()
         position.identifier = 77
         position.price_current = 1.1

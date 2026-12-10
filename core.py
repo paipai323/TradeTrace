@@ -121,7 +121,7 @@ def closed_positions(deals):
                 10: 'Corporate action'}.get(b.reason, f'Unknown exit reason (code {b.reason})'),
             reason_code=b.reason,
             net=round(sum(d.profit + d.commission + d.swap + getattr(d, 'fee', 0) for d in rows), 2),
-            magic=str(getattr(a,'magic',0)),entry_comment=str(getattr(a,'comment','')),order=b.order, entry_order=a.order, exit_ticket=str(b.ticket)))
+            magic=str(getattr(a,'magic',0)),entry_comment=str(getattr(a,'comment','')),order=b.order, entry_order=a.order, entry_deal=str(a.ticket), exit_ticket=str(b.ticket)))
     return sorted(result, key=lambda p: p['end'], reverse=True), skipped
 
 
@@ -336,6 +336,52 @@ class Bridge:
             warnings.append(f'Loaded {len(context)} completed candles; fewer than the automatic 80-candle target were available.')
         return dict(trade=trade, points=points, replay_end=max(trade['end'], points[-1][0]), after_minutes=after_minutes, context=context, context_start=context_start,candle_timeframe=candle_timeframe,candle_ms=candle_ms,context_mode='auto' if automatic else 'manual',
             warnings=warnings, source=f'Broker historical ticks + pre-entry {candle_timeframe} candles; coverage not guaranteed')
+
+    def replay_history(self, pid, account, server, timeframe, direction, boundary):
+        self.stage = 'account'
+        self.check()
+        if str(self.account) != account or self.server != server:
+            raise ValueError('Reconnect the replay account to load more history.')
+        self.stage = 'ticks'
+        periods = {'M1': 60000, 'M5': 300000, 'M15': 900000, 'M30': 1800000, 'H1': 3600000, 'H4': 14400000}
+        if timeframe not in periods or direction not in ('earlier', 'later') or type(boundary) is not int:
+            raise ValueError('Invalid replay history request.')
+        trade = self.trades.get(pid)
+        if trade is None:
+            raise ValueError('Reopen the closed position to load more history.')
+        period = periods[timeframe]
+        now = int(time.time() * 1000) // period * period
+        symbol = trade['symbol']
+        native = getattr(self.mt, 'TIMEFRAME_' + timeframe)
+        if direction == 'earlier':
+            end = min(boundary, trade['start'])
+            if end < period:
+                return dict(bars=[], next=None)
+            start = 0
+            rows = self.mt.copy_rates_from(symbol, native, utc(end - period), 240)
+        else:
+            start = max(boundary + period - 1, trade['end'] + period - 1) // period * period
+            end = min(now, start + max(7 * 86400000, 240 * period))
+            if end <= start:
+                return dict(bars=[], next=None)
+            rows = self.mt.copy_rates_range(symbol, native, utc(start), utc(end - period))
+        if rows is None:
+            # MT5 reports an out-of-range request as history not found.
+            if self.mt.last_error()[0] != -4:
+                raise ValueError('MT5 could not load more replay candles. Try panning again.')
+            rows = ()
+        bars = {}
+        for row in rows:
+            timestamp = int(row['time']) * 1000
+            if start <= timestamp and timestamp + period <= end:
+                bars[timestamp] = [timestamp, *(float(row[key]) for key in ('open', 'high', 'low', 'close'))]
+        if direction == 'earlier':
+            next_boundary = min(bars) if bars else None
+        else:
+            next_boundary = end if end < now else None
+        self.stage = 'account'
+        self.check()
+        return dict(bars=[bars[key] for key in sorted(bars)], next=next_boundary)
 
     def connect_native(self, url, key):
         self.stage = 'account'

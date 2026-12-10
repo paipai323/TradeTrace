@@ -155,9 +155,28 @@ class Terminal:
         terminal = mt.terminal_info()
         trading_allowed = bool(account.trade_allowed and account.trade_expert and terminal and terminal.connected and terminal.trade_allowed and not terminal.tradeapi_disabled)
         trends = alignment_dashboard(mt, symbol) if body.get('trend_dashboard') is True else None
+        quote_time_utc = self.quote_time(tick,symbol,account)
+        closed_m5 = None
+        if body.get('include_closed_m5') is True:
+            try:
+                if timeframe == 'M5':
+                    row = rates[-2] if len(rates) >= 2 else None
+                else:
+                    last = mt.copy_rates_from_pos(symbol, mt.TIMEFRAME_M5, 1, 1)
+                    row = last[0] if last is not None and len(last) else None
+                if row is not None:
+                    closed_at = int(row['time']) + 300
+                    values = {key: float(row[key]) for key in ('open','high','low','close')}
+                    if (0 < closed_at <= tick.time and all(math.isfinite(value) for value in values.values())
+                            and values['high'] >= max(values['open'], values['close'])
+                            and values['low'] <= min(values['open'], values['close'])):
+                        closed_m5 = dict(values, closed_at=closed_at - (tick.time - quote_time_utc))
+            except Exception:
+                # Optional candle context must not interrupt the order ticket.
+                pass
         self.bridge.check()
-        return dict(bars=bars, interval_note=note, trend_alignment=trends, trading_allowed=trading_allowed, protection_warning=protection_warning,
-                    bid=tick.bid, ask=tick.ask, quote_time=tick.time, quote_time_utc=self.quote_time(tick,symbol,account), digits=info.digits,
+        return dict(bars=bars, closed_m5=closed_m5, interval_note=note, trend_alignment=trends, trading_allowed=trading_allowed, protection_warning=protection_warning,
+                    bid=tick.bid, ask=tick.ask, quote_time=tick.time, quote_time_utc=quote_time_utc, digits=info.digits,
                     tick_size=info.trade_tick_size,point=info.point,stops_distance=info.trade_stops_level*info.point,
                     volume_min=info.volume_min, volume_max=info.volume_max, volume_step=info.volume_step,
                     specified_expiry=bool(int(getattr(info,'expiration_mode',0))&4),
@@ -601,6 +620,17 @@ class Terminal:
         preview = self.previews.pop(str(body.get('preview', '')), None)
         if not preview or preview['expires'] < time.monotonic():
             raise ValueError('Preview expired or already used. Review a new order.')
+        operation = preview['body'].get('operation') or ('pending' if preview['body'].get('order_kind','MARKET')!='MARKET' else 'open')
+        manual_entry = operation in ('open','pending') and not preview['body'].get('condition_entry')
+        checks = body.get('no_wick_checklist') if manual_entry else None
+        checklist_keys = {'trend', 'confluence', 'news'}
+        if checks is not None and (not isinstance(checks, dict) or not checklist_keys <= checks.keys() <= checklist_keys | {'entry'}
+                                   or any(type(value) is not bool for value in checks.values())):
+            raise ValueError('Invalid No Wick checklist. Review the order again.')
+        readout = body.get('no_wick_m5_readout') if manual_entry else None
+        checklist_snapshot = dict(checks) if checks and any(checks.values()) else {}
+        if isinstance(readout, str) and readout.startswith('Last closed M5') and len(readout) <= 120:
+            checklist_snapshot['m5_readout'] = readout
         request, account = self.request(preview['body'],manual_expiration=preview.get('manual_expiration'))
         if (account.login, account.server, account.trade_mode) != (preview['account'], preview['server'], preview['trade_mode']):
             raise ValueError('Account changed. Review a new order.')
@@ -628,7 +658,6 @@ class Terminal:
                 if positions is not None:remaining=sum(p.volume for p in positions if p.ticket==request['position'])
             except Exception:
                 pass # A failed refresh must never conceal a completed send.
-        operation=preview['body'].get('operation') or ('pending' if preview['body'].get('order_kind','MARKET')!='MARKET' else 'open')
         response = dict(retcode=result.retcode, comment=result.comment, order=str(result.order), deal=str(result.deal),
                     operation=operation,remaining_volume=remaining,expires_at=request.get('expiration'),expires_at_utc=request['expiration']-self.broker_offset(request['symbol'],account) if request.get('expiration') else None,
                     price=result.price, volume=result.volume, requested_price=request.get('price'), order_type=request.get('type'),
@@ -654,6 +683,12 @@ class Terminal:
                 # A storage failure after order_send must never look like a failed trade or trigger retry.
                 response['journal_recorded']=False
                 response['journal_warning']='Order request completed, but the setup could not be saved to the journal. Check MT5; do not resend.'
+        if checklist_snapshot and result.retcode in (10008,10009,10010):
+            try:
+                self.bridge.journal.record_no_wick_checklist(account.login, account.server, result.order, result.deal, checklist_snapshot)
+                response['no_wick_checklist_saved'] = True
+            except Exception:
+                response['no_wick_checklist_warning'] = 'Order request completed, but the No Wick checklist could not be saved. Check MT5; do not resend.'
         return response
 
 

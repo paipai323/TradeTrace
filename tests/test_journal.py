@@ -7,6 +7,29 @@ from journal import Journal
 
 
 class JournalTests(unittest.TestCase):
+    def test_no_wick_checklist_links_opening_ticket_after_sync(self):
+        checks = dict(trend=True, confluence=False, news=True)
+        self.journal.record_no_wick_checklist('123', 'Broker', 42, 19, checks)
+        self.journal.record_no_wick_checklist('123', 'Broker', 0, 20, dict(checks, news=False))
+        self.journal.sync('123', 'Broker', 'USD', [
+            dict(self.trade, entry_order=42, entry_deal=19),
+            dict(self.trade, id='78', entry_order=43, entry_deal=20),
+        ])
+        other = self.journal.sync('123', 'OtherBroker', 'USD', [dict(self.trade, entry_order=42, entry_deal=19)])
+        journal = Journal(self.path)
+        self.assertEqual(journal.entry(self.account, '77')['no_wick_checklist'], checks)
+        self.assertEqual(journal.entry(self.account, '78')['no_wick_checklist'], dict(checks, news=False))
+        self.assertIsNone(journal.entry(other, '77')['no_wick_checklist'])
+        self.assertEqual(journal.entry(self.account, '77')['review'], {})
+
+    def test_no_wick_readout_survives_on_trade_without_checkmarks(self):
+        readout = 'Last closed M5: unavailable'
+        self.journal.record_no_wick_checklist('123', 'Broker', 42, 19, {'m5_readout': readout})
+        self.journal.sync('123', 'Broker', 'USD', [dict(self.trade, entry_order=42)])
+        entry = Journal(self.path).entry(self.account, '77')
+        self.assertIsNone(entry['no_wick_checklist'])
+        self.assertEqual(entry['no_wick_m5_readout'], readout)
+
     def test_draft_survives_restart_without_marking_review_completed(self):
         draft=dict(notes='Unfinished review',tags=['breakout'],reviewed=True)
         self.journal.save_draft(self.account,'77',draft)
