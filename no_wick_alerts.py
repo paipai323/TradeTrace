@@ -1,4 +1,4 @@
-"""Server-owned No Wick alerts. Read-only MT5 data; no EAs, orders or browser permission."""
+"""Server-owned No Wick alerts and optional Telegram trade reviews."""
 import copy
 from collections import deque
 from datetime import datetime,timezone,timedelta
@@ -10,6 +10,7 @@ import threading
 import time
 from ea_bridge import atomic,read_json
 from desktop_notifications import WindowsDesktopNotifier
+from telegram_trade import TelegramTradeApprovals
 from credentials import KeyStore
 from telegram_notifications import TelegramNotifications
 from no_wick_chart import render_chart
@@ -37,7 +38,16 @@ def validate_config(value,known):
   if row['mode']=='custom':item['settings']=effective
   clean.append(item);pairs.extend(dict(symbol=symbol,timeframe=frame,direction=effective['direction']) for frame in effective['timeframes'])
  if len(pairs)>100:raise ValueError('Maximum 100 symbol/timeframe combinations.')
- return dict(shared=shared,symbols=clean,channels=copy.deepcopy(channels)),pairs
+ config=dict(shared=shared,symbols=clean,channels=copy.deepcopy(channels))
+ if 'telegram_orders' in value:
+  orders=value['telegram_orders']
+  if not isinstance(orders,dict) or type(orders.get('enabled')) is not bool:
+   raise ValueError('Invalid Telegram order settings.')
+  buffer=orders.get('buffer_pips')
+  if type(buffer) not in (int,float) or not math.isfinite(buffer) or not 0<=buffer<=10000:
+   raise ValueError('Choose a Telegram stop buffer from 0 to 10,000 pips.')
+  config['telegram_orders']=dict(enabled=orders['enabled'],buffer_pips=buffer)
+ return config,pairs
 
 def same_identity(a,b):return (a.get('account'),a.get('server'))==(b.get('account'),b.get('server')) and str(a.get('terminal_data_path','')).replace('\\','/').casefold().rstrip('/')==str(b.get('terminal_data_path','')).replace('\\','/').casefold().rstrip('/')
 def config_symbols(value):return [row['symbol'] for row in value.get('symbols',[]) if isinstance(row,dict) and isinstance(row.get('symbol'),str)] if isinstance(value,dict) and isinstance(value.get('symbols'),list) else []
@@ -83,6 +93,7 @@ class NoWickAlerts:
  def __init__(self,feed,path,api_lock,notifier=None,clock=time.time,telegram=None):
   self.feed=feed;self.path=Path(path);self.api_lock=api_lock;self.lock=threading.RLock();self.notifier=notifier or WindowsDesktopNotifier();self.clock=clock;self.drafts={};self.warning='';self.events=deque(maxlen=100);self.queue=deque(maxlen=100);self.running=False;self.phase='stopped';self.message='Select symbols and click Start.';self.pairs=[];self.cursor=0;self.generation=0;self.revision='';self.run_context=None;self.last_context=None;self.last_tick=None;self.active_config=None;self.last_dispatch=None;self.shutdown=threading.Event();self.threads=[]
   self.telegram=telegram or TelegramNotifications(KeyStore(self.path.with_name('no-wick-telegram.bin')));self.phone_queue=deque(maxlen=100);self.last_phone=None
+  self.telegram_trades=TelegramTradeApprovals(self,feed.terminal) if isinstance(feed,MT5NoWickFeed) else None
   self.shared_config=None
   if self.path.exists():
    try:
@@ -203,7 +214,7 @@ class NoWickAlerts:
     if self.active_config['channels'].get('telegram') and callable(getattr(self.feed,'snapshot',None)):
      try:chart=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,close_time=opened,broker_time_offset=data.get('broker_time_offset',0),bars=self.feed.snapshot(pair,closed),drawings=self.drawing_store.snapshot(pair['symbol']))
      except Exception:self._event('chart_unavailable','Chart history unavailable; Telegram will receive text only.')
-    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
+    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart,signal=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction)));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
    except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
    except Exception as error:pair.update(closed=0,forming=0,observed=None,state=str(error))
  def dispatch_once(self):
@@ -226,7 +237,7 @@ class NoWickAlerts:
    if not batch:return
    self.last_dispatch=now;title='TradeTrace · Desktop test' if batch[0]['test'] else 'TradeTrace · No Wick' if len(batch)==1 else f'TradeTrace · {len(batch)} No Wick alerts';message='\n'.join(item['message'] for item in batch)
    if batch[0]['channels'].get('telegram'):
-    if self.telegram.status()['configured'] and len(self.phone_queue)<100:self.phone_queue.append(dict(message=title+'\n'+message,charts=[dict(message='TradeTrace · No Wick\n'+item['message'],chart=item.get('chart')) for item in batch],generation=self.generation,at=min(item['at'] for item in batch),test=batch[0]['test'],context=copy.deepcopy(self.run_context or self.last_context),revision=self.telegram.revision))
+    if self.telegram.status()['configured'] and len(self.phone_queue)<100:self.phone_queue.append(dict(message=title+'\n'+message,charts=[dict(message='TradeTrace · No Wick\n'+item['message'],chart=item.get('chart'),signal=item.get('signal')) for item in batch],generation=self.generation,at=min(item['at'] for item in batch),test=batch[0]['test'],context=copy.deepcopy(self.run_context or self.last_context),revision=self.telegram.revision))
     else:self._event('telegram_failed','Telegram is not configured or its queue is full. No automatic retry.')
    if not (batch[0]['channels']['desktop'] or batch[0]['channels']['sound']):return
    if len(message)>255:message=message[:215]+'… Full signal details in TradeTrace.'
@@ -291,6 +302,9 @@ class NoWickAlerts:
    if len(rendered)>1:self.telegram.send_batch(rendered,revision=item['revision'])
    else:self.telegram.send(rendered[0][0],revision=item['revision'],photo=rendered[0][1])
    with self.lock:self._event('telegram_sent','Telegram accepted the message. Phone notification settings control sound and display.')
+   if not item['test'] and self.telegram_trades:
+    for row in item.get('charts',[]):
+     if row.get('signal'):self.telegram_trades.offer(item,dict(row['signal'],chart=row.get('chart')))
   except Exception as error:
    # The transport only raises sanitized errors. Never log arbitrary exception URLs.
    message=str(error) if isinstance(error,ValueError) and str(error).startswith('Telegram') else 'Telegram delivery failed. No automatic retry.'
@@ -317,7 +331,14 @@ class NoWickAlerts:
     try:self.dispatch_telegram_once()
     except Exception:
      with self.lock:self._event('telegram_failed','Telegram delivery failed. No automatic retry.')
-  for target,name in ((scan,'no-wick-monitor'),(notify,'desktop-notifications'),(phone,'telegram-notifications')):
+  def approvals():
+   delay=2
+   while not self.shutdown.wait(delay):
+    try:self.telegram_trades.poll();delay=2
+    except Exception:delay=10
+  workers=[(scan,'no-wick-monitor'),(notify,'desktop-notifications'),(phone,'telegram-notifications')]
+  if self.telegram_trades:workers.append((approvals,'telegram-order-approvals'))
+  for target,name in workers:
    thread=threading.Thread(target=target,name=name,daemon=True);self.threads.append(thread);thread.start()
  def close(self):
   self.shutdown.set()

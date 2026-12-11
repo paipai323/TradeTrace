@@ -13,6 +13,18 @@ class Response:
  def __exit__(self,*args):pass
  def read(self,size):return json.dumps(self.value).encode()
 class TelegramTests(unittest.TestCase):
+ def test_trade_approval_uses_private_chat_keyboard_and_updates(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'))
+  revision=self.client.revision
+  self.client.trade_message('Review EURUSD',[ [('Approve & send','nw:a:draft:approval')] ],revision)
+  request,_=self.calls[-1];body=json.loads(request.data)
+  self.assertEqual(body['chat_id'],'12345678')
+  self.assertEqual(body['reply_markup']['inline_keyboard'][0][0]['callback_data'],'nw:a:draft:approval')
+  self.client.trade_updates(10,revision)
+  self.assertEqual(json.loads(self.calls[-1][0].data)['offset'],10)
+  self.client.trade_answer('callback',revision)
+  self.assertTrue(self.calls[-1][0].full_url.endswith('/answerCallbackQuery'))
+  with self.assertRaisesRegex(ValueError,'changed'):self.client.trade_message('stale',[],revision-1)
  def test_album_upload_keeps_captions_with_each_photo_in_one_request(self):
   self.client.save(dict(token=TOKEN,chat_id='12345678'))
   self.client.send_batch([('EURUSD M5',b'firstpng'),('USDJPY M15',b'secondpng')],revision=self.client.revision)

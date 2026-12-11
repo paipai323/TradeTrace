@@ -6,6 +6,16 @@ from terminal import Terminal
 
 
 class TerminalTests(unittest.TestCase):
+    def test_telegram_review_guard_runs_before_order_send(self):
+        guard = Mock(side_effect=ValueError('The reviewed quote changed.'))
+        preview = self.terminal.preview(self.body)
+        with self.assertRaisesRegex(ValueError,'quote changed'):
+            self.terminal.submit({'preview':preview['preview']},reviewed_guard=guard)
+        guard.assert_called_once()
+        self.mt.order_send.assert_not_called()
+        with self.assertRaisesRegex(ValueError,'already used'):
+            self.terminal.submit({'preview':preview['preview']})
+
     def test_no_wick_checklist_is_optional_and_saved_after_acceptance(self):
         journal = Mock()
         self.terminal.bridge.journal = journal

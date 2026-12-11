@@ -620,7 +620,7 @@ class Terminal:
         self.previews[key] = dict(body=dict(body), request=dict(request), manual_expiration=manual_expiration, account=account.login, server=account.server, trade_mode=account.trade_mode, expires=now+60)
         return dict(preview=key, request=request, expiration_utc=request['expiration']-self.broker_offset(request['symbol'],account) if request.get('expiration') else None, order_kind=resolved_kind, account=str(account.login), server=account.server, demo=account.trade_mode == self.bridge.mt.ACCOUNT_TRADE_MODE_DEMO, expires_in=60)
 
-    def submit(self, body):
+    def submit(self, body, *, reviewed_guard=None):
         preview = self.previews.pop(str(body.get('preview', '')), None)
         if not preview or preview['expires'] < time.monotonic():
             raise ValueError('Preview expired or already used. Review a new order.')
@@ -651,6 +651,7 @@ class Terminal:
             self.condition_attempts[key] = now
         final_guard=body.get('_before_order_send')
         if callable(final_guard):final_guard()
+        if reviewed_guard is not None:reviewed_guard(request,account)
         protection_stamp = int(time.time()*1000)
         result = self.bridge.mt.order_send(request)
         if result is None:

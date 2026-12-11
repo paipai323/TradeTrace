@@ -55,6 +55,24 @@ class TelegramNotifications:
    chat=update.get('message',{}).get('chat',{})
    if chat.get('type')=='private' and isinstance(chat.get('id'),int) and chat['id']>0:chats[str(chat['id'])]=dict(id=str(chat['id']),name=str(chat.get('first_name') or 'Private chat')[:80])
   return list(chats.values())[-10:]
+ def _trade_connection(self,revision):
+  with self.lock:
+   if revision!=self.revision or not self.connection:raise ValueError('Telegram connection changed.')
+   return self.connection.copy()
+ def trade_message(self,message,buttons,revision):
+  connection=self._trade_connection(revision)
+  payload=dict(chat_id=connection['url'],text=message[:4000])
+  if buttons:payload['reply_markup']=dict(inline_keyboard=[[dict(text=label,callback_data=data) for label,data in row] for row in buttons])
+  return self._request(connection['key'],'sendMessage',payload)
+ def trade_updates(self,offset,revision):
+  connection=self._trade_connection(revision)
+  payload=dict(limit=20,timeout=0,allowed_updates=['message','callback_query'])
+  if offset is not None:payload['offset']=offset
+  updates=self._request(connection['key'],'getUpdates',payload)
+  return connection['url'],updates if isinstance(updates,list) else []
+ def trade_answer(self,callback_id,revision):
+  connection=self._trade_connection(revision)
+  self._request(connection['key'],'answerCallbackQuery',dict(callback_query_id=callback_id))
  def _request(self,token,method,payload,photo=None,files=None):
   data=json.dumps(payload).encode('utf-8');content_type='application/json'
   if photo is not None or files:
