@@ -13,6 +13,12 @@ class Response:
  def __exit__(self,*args):pass
  def read(self,size):return json.dumps(self.value).encode()
 class TelegramTests(unittest.TestCase):
+ def test_confirm_button_can_be_red_without_changing_callback(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'))
+  self.client.trade_message('Review before confirming',[[('Confirm close','pt:confirm:test','danger')]],self.client.revision)
+  payload=json.loads(self.calls[-1][0].data)
+  self.assertEqual(payload['reply_markup']['inline_keyboard'][0][0],
+                   dict(text='Confirm close',callback_data='pt:confirm:test',style='danger'))
  def test_trade_review_photo_keeps_the_approval_keyboard(self):
   self.client.save(dict(token=TOKEN,chat_id='12345678'))
   self.client.trade_message('Fixed entry 1.1',[[('Approve & send','nw:a:code:approval')]],self.client.revision,photo=b'fixture-png')

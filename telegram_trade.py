@@ -5,6 +5,7 @@ import time
 
 from condition_engine import Structure
 from no_wick_chart import render_chart
+from telegram_positions import ACCOUNT_MENU, TelegramPositions
 
 APPROVAL_SECONDS=300
 
@@ -98,6 +99,7 @@ class TelegramTradeApprovals:
         self.offers = {}
         self.offset = None
         self.poll_revision = None
+        self.positions = TelegramPositions(monitor,terminal)
 
     def enabled(self):
         m = self.monitor
@@ -150,7 +152,7 @@ class TelegramTradeApprovals:
         if context['demo_test'] and chart:
             try:photo=render_chart(chart)
             except Exception:pass
-        m.telegram.trade_message(message, [[('Review trade', 'nw:r:'+code), ('Skip', 'nw:s:'+code)]], item['revision'],photo=photo)
+        m.telegram.trade_message(message, [[('Review trade', 'nw:r:'+code), ('Skip', 'nw:s:'+code)],ACCOUNT_MENU], item['revision'],photo=photo)
         return True
 
     def review(self, code, offer):
@@ -174,10 +176,10 @@ class TelegramTradeApprovals:
         title = (f"{'DEMO' if preview['demo'] else 'LIVE'} · {preview['account']} · {preview['server']}\n"
                  f"{offer['side']} LIMIT {offer['symbol']} · {purpose} · {request['volume']:g} lots\n")
         prices = f"Fixed entry {request['price']:g} · SL {request['sl']:g} · TP {request['tp']:g}\n"
-        details = (f"Est. loss {plan['risk']:.2f} / reward {plan['reward']:.2f} {plan['currency']} "
+        details = (f"🔴 Est. loss {plan['risk']:.2f} {plan['currency']} · 🟢 Est. gain {plan['reward']:.2f} {plan['currency']} "
                    f"(1:{plan['reward']/plan['risk']:.2f}, 2.5% equity budget). Fees and gaps excluded.\n"
                    f"{commands}\nOrder stays open until filled or cancelled. Approval expires in 5 minutes.")
-        buttons = [[('Approve & send', 'nw:a:'+code+':'+approval), ('Skip', 'nw:s:'+code)]]
+        buttons = [[('Approve & send', 'nw:a:'+code+':'+approval), ('Skip', 'nw:s:'+code)],ACCOUNT_MENU]
         if offer.get('chart'):
             snapshot=dict(offer['chart'], order_levels=dict(entry=request['price'],sl=request['sl'],tp=request['tp']),
                           order_estimate={key:plan[key] for key in ('risk','reward','risk_pips','reward_pips','currency')},
@@ -226,7 +228,7 @@ class TelegramTradeApprovals:
         status = 'Pending order accepted' if result['retcode'] in (10008,10009,10010) else 'Pending order rejected'
         result_text = (f"{status} · MT5 {result['retcode']}: {result['comment']}\n"
                        f"Order {result['order']} · requested entry {preview['request']['price']:g}")
-        return result_text, []
+        return result_text, [ACCOUNT_MENU]
 
     def handle(self, update, chat_id, revision):
         callback = update.get('callback_query')
@@ -235,6 +237,14 @@ class TelegramTradeApprovals:
         chat = message.get('chat', {})
         if chat.get('type') != 'private' or str(chat.get('id')) != chat_id or str(sender.get('id')) != chat_id:
             return None
+        position_command = str(callback.get('data','')) if callback else ''
+        if not callback:
+            position_command = {'/positions':'pt:list:0','/orders':'pt:orders:0'}.get(str(message.get('text','')).strip(),'')
+        if position_command.startswith('pt:'):
+            with self.monitor.api_lock,self.monitor.lock:
+                if revision != self.monitor.telegram.revision:
+                    return None
+                return self.positions.handle(position_command)
         if callback:
             parts = str(callback.get('data', '')).split(':')
             if len(parts) not in (3,4) or parts[0] != 'nw':
@@ -280,7 +290,7 @@ class TelegramTradeApprovals:
 
     def poll(self):
         m = self.monitor
-        if not self.enabled() or not m.telegram.status()['configured']:
+        if not (self.enabled() or self.positions.enabled()) or not m.telegram.status()['configured']:
             return
         revision = m.telegram.revision
         if revision != self.poll_revision:

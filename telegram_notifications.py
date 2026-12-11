@@ -63,7 +63,9 @@ class TelegramNotifications:
   connection=self._trade_connection(revision)
   payload=dict(chat_id=connection['url'])
   if buttons:
-   keyboard=dict(inline_keyboard=[[dict(text=label,callback_data=data) for label,data in row] for row in buttons])
+   keyboard=dict(inline_keyboard=[
+    [dict(text=label,callback_data=data,**({'style':style[0]} if style else {})) for label,data,*style in row]
+    for row in buttons])
    payload['reply_markup']=json.dumps(keyboard) if photo is not None else keyboard
   if photo is not None:
    payload['caption']=message[:1024]

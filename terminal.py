@@ -549,8 +549,8 @@ class Terminal:
         from bulk_close import submit
         return submit(self,body)
 
-    def close_preview(self, body):
-        return self.preview(dict(operation='close',position=str(body.get('position',''))))
+    def close_preview(self, body, *, valid_for=60):
+        return self.preview(dict(operation='close',position=str(body.get('position',''))),valid_for=valid_for)
 
     def cancel_request(self, body):
         mt,account=self.connection(trading=True)
@@ -560,15 +560,16 @@ class Terminal:
         if orders is None:raise ValueError('Cannot read pending orders. Check MT5 before retrying.')
         order=next((o for o in orders if o.ticket==int(ticket)),None)
         if order is None:raise ValueError('This order is no longer pending. It may have filled; check positions.')
-        allowed=(mt.ORDER_TYPE_BUY_LIMIT,mt.ORDER_TYPE_SELL_LIMIT,mt.ORDER_TYPE_BUY_STOP,mt.ORDER_TYPE_SELL_STOP)
+        allowed=(mt.ORDER_TYPE_BUY_LIMIT,mt.ORDER_TYPE_SELL_LIMIT,mt.ORDER_TYPE_BUY_STOP,mt.ORDER_TYPE_SELL_STOP,
+                 getattr(mt,'ORDER_TYPE_BUY_STOP_LIMIT',6),getattr(mt,'ORDER_TYPE_SELL_STOP_LIMIT',7))
         if order.type not in allowed:raise ValueError('Unsupported pending order type.')
         request=dict(action=mt.TRADE_ACTION_REMOVE,order=order.ticket,symbol=order.symbol)
         checked=mt.order_check(request)
         if checked is None or checked.retcode!=0:raise ValueError('Broker cancellation check failed: '+(checked.comment if checked else str(mt.last_error())))
         return request,account
 
-    def cancel_preview(self, body):
-        return self.preview(dict(operation='cancel',order=str(body.get('order',''))))
+    def cancel_preview(self, body, *, valid_for=60):
+        return self.preview(dict(operation='cancel',order=str(body.get('order',''))),valid_for=valid_for)
 
     def modify_request(self, body):
         mt,account=self.connection(trading=True)
