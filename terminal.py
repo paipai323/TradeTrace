@@ -351,12 +351,16 @@ class Terminal:
         end=datetime.now(timezone.utc)
         # Include entries before the display window, so older positions closed
         # recently retain their entry price and opening commission.
-        deals=mt.history_deals_get(datetime(2000,1,1,tzinfo=timezone.utc),end)
+        # MT5 can expose broker-local deal timestamps ahead of UTC. Widen the
+        # read bound without rebasing the recorded timestamps used for replay.
+        deals=mt.history_deals_get(datetime(2000,1,1,tzinfo=timezone.utc),end+timedelta(hours=14))
         if deals is None:raise ValueError('Cannot read closed positions from MT5. Try again.')
         positions,skipped=closed_positions(deals)
         cutoff=(end-timedelta(days=30)).timestamp()*1000
         recent=[p for p in positions if p['end']>=cutoff]
         self.bridge.check()
+        if body.get('sync_journal') is True:
+            self.bridge.journal.sync(account.login,account.server,account.currency,recent,select_account=False)
         return dict(account=str(account.login),server=account.server,currency=account.currency,positions=recent[:100],
                     note='Last 30 days · up to 100 closed positions · net includes commission, swap and fees. Scale-ins, partial closes and reversals are omitted.')
 

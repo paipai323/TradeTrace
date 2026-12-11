@@ -125,6 +125,20 @@ class TerminalTests(unittest.TestCase):
         self.mt.history_deals_get.return_value=None
         with self.assertRaisesRegex(ValueError,'Cannot read'):self.terminal.closed({})
 
+    def test_recent_closed_history_includes_broker_clock_ahead_of_utc_and_syncs_calendar(self):
+        close = int(time.time()*1000) + 2*3600000 - 60000
+        entry = Row(ticket=1, order=1, position_id=42, symbol='AUDUSD', type=1, entry=0,
+                    time_msc=close-3600000, volume=.15, price=.65365, reason=0, profit=0, commission=-.9, swap=0)
+        exit_deal = Row(**{**vars(entry), 'ticket':2, 'order':3, 'type':0, 'entry':1,
+                           'time_msc':close, 'price':.64988, 'reason':5, 'profit':56.55})
+        self.mt.history_deals_get.side_effect=lambda start,end: [
+            deal for deal in (entry,exit_deal) if deal.time_msc <= end.timestamp()*1000]
+        journal = Mock()
+        self.terminal.bridge.journal = journal
+        result = self.terminal.closed({'sync_journal':True})
+        self.assertEqual([trade['id'] for trade in result['positions']], ['42'])
+        journal.sync.assert_called_once_with(123,'Demo',self.account.currency,result['positions'],select_account=False)
+
     def test_draft_estimates_reject_invalid_or_unavailable_values(self):
         body=dict(symbol='EURUSD',side='BUY',volume=.01,entry=1.1,sl=1.09)
         for change in [dict(entry=0),dict(volume=.015),dict(tp=-1),dict(sl=float('nan')),dict(side='invalid')]:

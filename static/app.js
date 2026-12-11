@@ -33,7 +33,33 @@ function draw(options={}){const c=options.canvas||$('chart'),r=options.canvas?{w
 ctx.strokeStyle='#243047';ctx.fillStyle='#788ca8';for(let i=0;i<=4;i++){const v=min+(max-min)*i/4;ctx.beginPath();ctx.moveTo(left,y(v));ctx.lineTo(right,y(v));ctx.stroke();ctx.fillText(fmt(v),right+9,y(v)+3);}ctx.save();ctx.beginPath();ctx.rect(left,top,Math.max(0,right-left),Math.max(0,bottom-top));ctx.clip();for(const [v,color,label] of [[t.entry,'#b5a6e0','ENTRY'],[t.sl,'#f18d9b','SL'],[t.tp,'#70e4c2','TP']]){if(!v)continue;ctx.strokeStyle=color;ctx.setLineDash([4,5]);ctx.beginPath();ctx.moveTo(left,y(v));ctx.lineTo(right,y(v));ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=color;ctx.fillText(label+' '+fmt(v),left+4,y(v)-5);}
 const candleWidth=Math.max(1,(x(chartStart+period)-left)*.65);
 if(context.length){ctx.fillStyle='rgba(129,165,251,0.045)';ctx.fillRect(left,top,x(t.start)-left,bottom-top);drawClosedReplayBars(context);ctx.strokeStyle='#b5a6e0';ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(x(t.start),top);ctx.lineTo(x(t.start),bottom);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle='#9fafc9';ctx.fillText('BEFORE ENTRY · '+(data.candle_timeframe||'M1'),left+4,12);ctx.fillText('ENTRY',Math.min(right-35,x(t.start)+4),top+9);}
-function drawClosedReplayBars(bars){for(const bar of bars){const cx=x(bar[0]+(data.candle_ms||60000)/2),cw=candleWidth;ctx.strokeStyle=ctx.fillStyle=bar[4]>=bar[1]?'#70e4c2':'#f18d9b';ctx.beginPath();ctx.moveTo(cx,y(bar[2]));ctx.lineTo(cx,y(bar[3]));ctx.stroke();ctx.fillRect(cx-cw/2,Math.min(y(bar[1]),y(bar[4])),cw,Math.max(1,Math.abs(y(bar[1])-y(bar[4]))));}}
+function drawReplayNoWick(bar,cx){
+  const [,open,high,low,close]=bar;
+  const direction=window.TerminalAnalysis.noWickDirection({open,high,low,close});
+  if(!direction)return;
+  const bullish=direction==='BULL',offset=bullish?1:-1;
+  const tip=y(bullish?low:high)+offset*4;
+  ctx.fillStyle=bullish?'#70e4c2':'#ef8798';
+  ctx.beginPath();
+  ctx.moveTo(cx,tip);
+  ctx.lineTo(cx-5,tip+offset*6);
+  ctx.lineTo(cx-1.5,tip+offset*6);
+  ctx.lineTo(cx-1.5,tip+offset*11);
+  ctx.lineTo(cx+1.5,tip+offset*11);
+  ctx.lineTo(cx+1.5,tip+offset*6);
+  ctx.lineTo(cx+5,tip+offset*6);
+  ctx.closePath();
+  ctx.fill();
+}
+function drawClosedReplayBars(bars){
+  for(const bar of bars){
+    const cx=x(bar[0]+period/2),cw=candleWidth;
+    ctx.strokeStyle=ctx.fillStyle=bar[4]>=bar[1]?'#70e4c2':'#f18d9b';
+    ctx.beginPath();ctx.moveTo(cx,y(bar[2]));ctx.lineTo(cx,y(bar[3]));ctx.stroke();
+    ctx.fillRect(cx-cw/2,Math.min(y(bar[1]),y(bar[4])),cw,Math.max(1,Math.abs(y(bar[1])-y(bar[4]))));
+    drawReplayNoWick(bar,cx);
+  }
+}
 drawClosedReplayBars(later);
 // Build replay candles only from ticks revealed at this replay frame.
 const replayBars=buildReplayCandles(allVisible,allVisible.length-1,data.candle_ms||60000);
@@ -44,6 +70,7 @@ for(const bar of replayBars){
   ctx.strokeStyle=ctx.fillStyle=bar[4]>=bar[1]?'#70e4c2':'#f18d9b';ctx.lineWidth=1.2;
   ctx.beginPath();ctx.moveTo(cx,y(bar[2]));ctx.lineTo(cx,y(bar[3]));ctx.stroke();
   ctx.fillRect(cx-cw/2,Math.min(y(bar[1]),y(bar[4])),cw,Math.max(1.5,Math.abs(y(bar[1])-y(bar[4]))));
+  if(bar[0]>=t.start&&bar[0]+period<=Math.min(frameClock,tickReplayEnd()))drawReplayNoWick(bar,cx);
 }
 if(allVisible.length&&frameClock<=tickReplayEnd()){const lastTick=allVisible[allVisible.length-1],quote=lastTick[t.side==='BUY'?1:2];ctx.fillStyle='#81a5fb';ctx.beginPath();ctx.arc(x(lastTick[0]),y(quote),2.5,0,Math.PI*2);ctx.fill();}
 ctx.fillStyle='#b5a6e0';ctx.beginPath();ctx.arc(x(t.start),y(t.entry),4,0,Math.PI*2);ctx.fill();if(frameClock>=t.end){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x(t.end),y(t.exit),5,0,Math.PI*2);ctx.fill();ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(x(t.end),top);ctx.lineTo(x(t.end),bottom);ctx.strokeStyle='#94a5bd';ctx.stroke();ctx.setLineDash([]);ctx.fillText('EXIT',x(t.end)+5,top+12);ctx.fillText('FILL',Math.max(left,x(t.end)-30),y(t.exit)-12);}

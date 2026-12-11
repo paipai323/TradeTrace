@@ -109,7 +109,7 @@ function updateReplayActions(){
   $('journal-capture').disabled=!live&&(!snapshot||snapshot.position!==journalPosition||!account||account.login!==snapshot.account?.account||account.server!==snapshot.account?.server);
 }
 async function refreshJournal(account){
-  const result=await api('journal/overview',account?{account}:{});
+  const result=await api('journal/overview',{account,sync_recent:journalView==='calendar'});
   const changed=result.account!==journalModel.account;
   journalModel=result;renderJournalConditionEntries();
   $('journal-account').replaceChildren();

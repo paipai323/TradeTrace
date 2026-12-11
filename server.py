@@ -261,7 +261,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise
                 condition_monitor.record_submission(body,result=result)
             elif self.path == '/api/journal/overview':
-                result = bridge.journal.overview(body.get('account') or bridge.journal_account)
+                selected_account = body.get('account') or bridge.journal_account
+                if body.get('sync_recent') is True and bridge.mt:
+                    connected_account = json.dumps([str(bridge.account), bridge.server], separators=(',', ':'))
+                    if not selected_account or selected_account == connected_account:
+                        try:
+                            terminal.closed({'sync_journal': True})
+                            selected_account = connected_account
+                        except ValueError:
+                            pass  # Saved calendar history remains available offline.
+                result = bridge.journal.overview(selected_account)
             elif self.path == '/api/journal/entry':
                 result = bridge.journal.entry(body['account'], str(body['position']))
             elif self.path == '/api/journal/draft':

@@ -43,11 +43,19 @@ async function run() {
         if(this.canvas.id==='chart'&&['#70e4c2','#f18d9b'].includes(this.fillStyle))window.replayCandleWidth=width;
         return rect.call(this,x,y,width,height);
       };
+      const fillPath=CanvasRenderingContext2D.prototype.fill;
+      CanvasRenderingContext2D.prototype.fill=function(...args){
+        if(this.canvas.id==='chart'&&['#70e4c2','#ef8798'].includes(this.fillStyle)){
+          (window.replayArrows??=[]).push(this.fillStyle);
+        }
+        return fillPath.apply(this,args);
+      };
     },{start});
     await page.route('**/api/history',route=>route.fulfill({json:{trades:[{...trade,id:'77'},{...trade,id:'78'}],skipped:0}}));
     await page.route('**/api/replay',route=>route.fulfill({json:{
       trade:{...trade,id:route.request().postDataJSON().id},warnings:[],source:'Test replay',
-      points:[[start,1.1,1.1001],[end,1.12,1.1201]],context:[bar(start-2*period),bar(start-period)],
+      points:[[start,1.1,1.1001],[start+10000,1.101,1.1011],[end,1.12,1.1201]],
+      context:[[start-2*period,1.1,1.105,1.1,1.101],[start-period,1.102,1.102,1.095,1.1]],
       replay_end:end,context_start:start-2*period,after_minutes:0,candle_timeframe:'M1',candle_ms:period
     }}));
     await page.route('**/api/replay/history',route=>{
@@ -66,6 +74,10 @@ async function run() {
       await page.waitForFunction(id=>data?.trade.id===id,String(77+index));
     };
     await openTrade(0);
+    const arrowsAt=ms=>page.evaluate(time=>{window.replayArrows=[];seek(time);return window.replayArrows;},ms);
+    assert.deepEqual(await arrowsAt(start+10000),['#70e4c2','#ef8798'],'Only closed pre-entry No Wick candles get arrows');
+    assert.deepEqual(await arrowsAt(start+period),['#70e4c2','#ef8798','#70e4c2'],'The replay No Wick arrow appears at its candle close');
+    assert.deepEqual(await arrowsAt(start),['#70e4c2','#ef8798'],'Rewinding removes the future replay arrow');
     const priceScale=()=>page.evaluate(()=>({min:replayPlot.min,max:replayPlot.max}));
     const withSymbolDrawings=await priceScale();
     await page.locator('#replay-symbol-drawings').uncheck();
