@@ -24,6 +24,12 @@ def settings(value):
  frames=value.get('timeframes')
  if not isinstance(frames,list) or not 1<=len(frames)<=8 or any(not isinstance(frame,str) or frame not in FRAMES for frame in frames) or len(set(frames))!=len(frames):raise ValueError('Choose 1–8 different native MT5 timeframes.')
  return dict(timeframes=frames[:],direction=value['direction'])
+def no_wick_direction(bar):
+ if not all(math.isfinite(bar[key]) for key in ('open','high','low','close')) or bar['high']<max(bar['open'],bar['close']) or bar['low']>min(bar['open'],bar['close']):
+  return None
+ if bar['close']>bar['open'] and bar['low']==bar['open']:return 'BULL'
+ if bar['close']<bar['open'] and bar['high']==bar['open']:return 'BEAR'
+ return None
 def validate_config(value,known):
  if not isinstance(value,dict):raise ValueError('Invalid No Wick settings.')
  shared=settings(value.get('shared'));rows=value.get('symbols');channels=value.get('channels')
@@ -62,6 +68,30 @@ def resolve_alert_symbols(config,ctx):
  return dict(config,symbols=rows),mapped,missing
 class MT5NoWickFeed:
  def __init__(self,terminal):self.terminal=terminal
+ def demo_review_signal(self,pair):
+  mt,account=self.terminal.connection()
+  if account.trade_mode!=mt.ACCOUNT_TRADE_MODE_DEMO:raise ValueError('Demo account required.')
+  symbol,frame=pair['symbol'],pair['timeframe']
+  rows=mt.copy_rates_from_pos(symbol,getattr(mt,'TIMEFRAME_'+frame),1,120)
+  if rows is None or not len(rows):raise ValueError('Closed candles unavailable.')
+  bars=[{key:float(row[key]) if key!='time' else int(row[key]) for key in ('time','open','high','low','close')} for row in rows]
+  info,tick=mt.symbol_info(symbol),mt.symbol_info_tick(symbol)
+  if info is None or tick is None or not self.terminal.fresh_quote(tick,symbol,account) or not 0<tick.bid<=tick.ask:
+   raise ValueError('Wait for a fresh demo quote before sending the card.')
+  distance=info.trade_stops_level*info.point
+  for index in range(len(bars)-1,-1,-1):
+   candle=bars[index]
+   direction=no_wick_direction(candle)
+   if direction is None or pair['direction'] not in ('BOTH',direction):continue
+   entry=candle['open']
+   gap=tick.ask-entry if direction=='BULL' else entry-tick.bid
+   if gap<=0 or gap+info.trade_tick_size*1e-6<distance:continue
+   chart=dict(symbol=symbol,timeframe=frame,direction=direction,candle=candle['time'],
+              bars=bars[max(0,index-59):index+1],broker_time_offset=self.terminal.broker_offset(symbol,account),
+              demo_test=True,historical_signal=True)
+   self.terminal.bridge.check()
+   return dict(symbol=symbol,timeframe=frame,direction=direction,entry=entry,chart=chart)
+  raise ValueError(f'No closed {symbol} {frame} No Wick in the last 120 candles has an open that still qualifies as a limit entry.')
  def snapshot(self,pair,candle):
   before=self.context(False);mt=self.terminal.bridge.mt
   rates=mt.copy_rates_from_pos(pair['symbol'],getattr(mt,'TIMEFRAME_'+pair['timeframe']),0,61)
@@ -206,7 +236,7 @@ class NoWickAlerts:
     continuous=pair['forming']==closed and closed>pair['closed'];unclaimed=closed>pair['watermark'];pair.update(closed=closed,forming=opened,watermark=max(pair['watermark'],closed))
     if not continuous:pair['state']='Missed/revised candles skipped';return
     if not unclaimed:return
-    direction='BULL' if candle['close']>candle['open'] and candle['low']==candle['open'] else 'BEAR' if candle['close']<candle['open'] and candle['high']==candle['open'] else None
+    direction=no_wick_direction(candle)
     if direction is None or pair['direction'] not in ('BOTH',direction):return
     close_utc=datetime.fromtimestamp(opened-data.get('broker_time_offset',0),timezone.utc);close_time=close_utc.strftime('%Y-%m-%d %H:%M UTC')+' / '+close_utc.astimezone(timezone(timedelta(hours=7))).strftime('%Y-%m-%d %H:%M Bangkok (UTC+7)');message=f"{pair['symbol']} · {pair['timeframe']} · {'Bullish' if direction=='BULL' else 'Bearish'} No Wick · closed {close_time}"
     if len(self.queue)>=100:self._event('dropped','Notification queue full.',symbol=pair['symbol'],timeframe=pair['timeframe']);return
@@ -214,7 +244,7 @@ class NoWickAlerts:
     if self.active_config['channels'].get('telegram') and callable(getattr(self.feed,'snapshot',None)):
      try:chart=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,close_time=opened,broker_time_offset=data.get('broker_time_offset',0),bars=self.feed.snapshot(pair,closed),drawings=self.drawing_store.snapshot(pair['symbol']))
      except Exception:self._event('chart_unavailable','Chart history unavailable; Telegram will receive text only.')
-    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart,signal=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction)));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
+    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart,signal=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,entry=candle['open'])));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
    except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
    except Exception as error:pair.update(closed=0,forming=0,observed=None,state=str(error))
  def dispatch_once(self):
@@ -275,6 +305,14 @@ class NoWickAlerts:
    if not same_identity(ctx,item['context']) or not ctx.get('broker_connected',True):self._event('telegram_skipped','MT5 connection changed; queued Telegram alert skipped.');return
    if item['revision']!=self.telegram.revision:self._event('telegram_skipped','Telegram connection changed; queued alert skipped.');return
    self.last_phone=now
+  if item.get('demo_test'):
+   try:
+    sent=self.telegram_trades.offer(item,item['signal'])
+    if sent:
+     with self.lock:self._event('telegram_demo_sent','Demo approval card delivered.',symbol=item['signal']['symbol'])
+   except Exception:
+    with self.lock:self._event('telegram_failed','Demo approval card could not be delivered.')
+   return
   rendered=[]
   for signal in item.get('charts') or [dict(message=item['message'],chart=None)]:
    photo=None
@@ -311,6 +349,25 @@ class NoWickAlerts:
    with self.lock:self._event('telegram_failed',message)
  def active_count(self):
   with self.lock:return int(self.running)
+ def telegram_demo_test(self,body):
+  with self.api_lock,self.lock:
+   ctx=self._identity(body)
+   if not self.telegram_trades or not self.telegram_trades.is_demo():
+    raise ValueError('Connect a demo account to send a demo approval card.')
+   if not self.telegram_trades.enabled() or not self.telegram.status()['configured']:
+    raise ValueError('Enable Telegram order approvals and start No Wick monitoring first.')
+   if len(self.phone_queue)>=100:raise ValueError('Telegram queue is full.')
+   symbol=body.get('symbol')
+   pair=next((item for item in self.pairs if not symbol or item['symbol']==symbol),None)
+   if not pair or pair['symbol'] not in ctx.get('tradable_symbols',ctx.get('symbols',[])):
+    raise ValueError('Choose a tradable demo symbol in the active No Wick monitor.')
+   item=dict(demo_test=True,test=True,generation=self.generation,at=self.clock(),context=copy.deepcopy(ctx),
+             revision=self.telegram.revision)
+   if not self.telegram_trades.valid(item):raise ValueError('Wait for the demo monitor to establish a fresh baseline.')
+   item['signal']=self.feed.demo_review_signal(pair)
+   self.phone_queue.append(item)
+   self._event('telegram_demo_requested','Demo approval card queued.',symbol=pair['symbol'])
+   return self.status()
  def launch(self):
   if self.threads:return
   def scan():

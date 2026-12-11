@@ -76,14 +76,27 @@ def render_chart(snapshot):
   return ImageFont.load_default(size=size)
  normal,small,title=font(19),font(15),font(28)
  bull=snapshot['direction']=='BULL';accent='#42d5b1' if bull else '#f27791'
+ order=snapshot.get('order_levels')
+ is_demo_test=snapshot.get('demo_test') is True
+ historical=snapshot.get('historical_signal') is True
  draw.text((32,23),f"{snapshot['symbol']}  /  {snapshot['timeframe']}",font=title,fill='#eef5ff')
- draw.text((32,66),('BULLISH' if bull else 'BEARISH')+' NO WICK  |  CLOSED CANDLE',font=normal,fill=accent)
+ subtitle=('DEMO TEST  |  HISTORICAL NO WICK' if is_demo_test and historical else
+           'DEMO TEST  |  PENDING ORDER REVIEW' if is_demo_test else
+           ('BUY' if bull else 'SELL')+' LIMIT  |  NO WICK ORDER REVIEW' if order else
+           ('BULLISH' if bull else 'BEARISH')+' NO WICK  |  CLOSED CANDLE')
+ draw.text((32,66),subtitle,font=normal,fill=accent)
  offset=snapshot.get('broker_time_offset',0)
  stamp=lambda raw:datetime.fromtimestamp(raw-offset,timezone.utc)
  signal=bars[-1];closed=stamp(snapshot['close_time']) if snapshot.get('close_time') else stamp(signal['time'])
- draw.text((32,103),'Closed '+closed.strftime('%d %b %Y %H:%M UTC')+'  /  '+closed.astimezone(timezone(timedelta(hours=7))).strftime('%d %b %H:%M Bangkok'),font=small,fill='#9db0cb')
- left,right,top,bottom=32,1075,165,553
- low=min(bar['low'] for bar in bars);high=max(bar['high'] for bar in bars);padding=max((high-low)*.12,abs(high)*.00001,1e-7);low-=padding;high+=padding
+ time_label=('Signal candle opened ' if historical else 'Last candle opened ') if is_demo_test and not snapshot.get('close_time') else 'Closed '
+ draw.text((32,103),time_label+closed.strftime('%d %b %Y %H:%M UTC')+'  /  '+closed.astimezone(timezone(timedelta(hours=7))).strftime('%d %b %H:%M Bangkok'),font=small,fill='#9db0cb')
+ left,right,top,bottom=32,(805 if order else 1075),165,553
+ low=min(bar['low'] for bar in bars);high=max(bar['high'] for bar in bars)
+ if order:
+  prices=[order[key] for key in ('entry','sl','tp')]
+  if not all(math.isfinite(price) and price>0 for price in prices):raise ValueError('Invalid order levels.')
+  low=min(low,*prices);high=max(high,*prices)
+ padding=max((high-low)*.12,abs(high)*.00001,1e-7);low-=padding;high+=padding
  y=lambda price:round(bottom-(price-low)/(high-low)*(bottom-top))
  decimals=min(6,max(2,max(len(f"{bar[key]:.6f}".rstrip('0').split('.')[-1]) for bar in bars for key in ('open','high','low','close'))))
  for i in range(6):
@@ -91,18 +104,47 @@ def render_chart(snapshot):
  step=(right-left)/(len(bars)+2);width=max(3,min(12,step*.64))
  for i,bar in enumerate(bars):
   x=round(left+step*(i+1));color='#42cba8' if bar['close']>=bar['open'] else '#ee718b'
-  if i==len(bars)-1:draw.rectangle((x-step*.48,top,x+step*.48,bottom),fill='#213348')
+  if i==len(bars)-1 and (not is_demo_test or historical):draw.rectangle((x-step*.48,top,x+step*.48,bottom),fill='#213348')
   draw.line((x,y(bar['high']),x,y(bar['low'])),fill=color,width=2)
   a,b=sorted((y(bar['open']),y(bar['close'])));draw.rectangle((x-width/2,a,x+width/2,max(a+2,b)),fill=color)
   if i%max(1,len(bars)//6)==0:draw.text((x-20,bottom+13),stamp(bar['time']).strftime('%H:%M'),font=small,fill='#9db0cb')
  draw_overlays(image,snapshot,bars,step,low,high,(left,top,right,bottom),small)
  for i,bar in enumerate(bars):
-  current=i==len(bars)-1
+  current=i==len(bars)-1 and (not is_demo_test or historical)
   direction=snapshot['direction'] if current else 'BULL' if bar['close']>bar['open'] and bar['low']==bar['open'] else 'BEAR' if bar['close']<bar['open'] and bar['high']==bar['open'] else None
   if direction is None:continue
   up=direction=='BULL';color='#42d5b1' if up else '#f27791';x=round(left+step*(i+1))
   tip=y(bar['low'])+10 if up else y(bar['high'])-10;length=30 if current else 18;tail=tip+length if up else tip-length;radius=8 if current else 5;head=11 if current else 8
   draw.line((x,tail,x,tip),fill=color,width=3 if current else 2);draw.polygon([(x,tip),(x-radius,tip+(head if up else -head)),(x+radius,tip+(head if up else -head))],fill=color)
- draw.text((32,605),f"O {signal['open']:.{decimals}f}    H {signal['high']:.{decimals}f}    L {signal['low']:.{decimals}f}    C {signal['close']:.{decimals}f}",font=normal,fill='#d9e6f6')
+ if order:
+  levels=[('Pending entry',order['entry'],'#8cb8ff'),('Stop loss',order['sl'],'#f27791'),('Take profit',order['tp'],'#42d5b1')]
+  estimate=snapshot.get('order_estimate')
+  notes={}
+  if estimate:
+   currency=estimate['currency']
+   notes={'Stop loss':f"Est. loss {estimate['risk']:,.2f} {currency}  |  {estimate['risk_pips']:,.1f} pips",
+          'Take profit':f"Est. gain {estimate['reward']:,.2f} {currency}  |  {estimate['reward_pips']:,.1f} pips"}
+  for _,price,color in levels:
+   cy=y(price)
+   draw.line((left,cy,right,cy),fill=color,width=2)
+  # Keep the three labels readable even when their price lines are close.
+  label_height,gap=48,7
+  previous=top-gap
+  for i,(name,price,color) in enumerate(sorted(levels,key=lambda level:y(level[1]))):
+   cy=y(price)
+   limit=bottom-(len(levels)-i)*(label_height+gap)
+   label_top=max(previous+gap,min(cy-label_height//2,limit))
+   previous=label_top+label_height
+   title=f'{name}  {price:.10f}'.rstrip('0').rstrip('.')
+   note=notes.get(name,'')
+   label_left,label_right=895,1175
+   center=label_top+label_height//2
+   draw.line((label_left-12,cy,label_left,center),fill=color,width=2)
+   draw.rounded_rectangle((label_left,label_top,label_right,previous),radius=6,fill='#101c2c',outline=color,width=2)
+   draw.text((label_left+12,label_top+(5 if note else 12)),title,font=normal,fill=color)
+   if note:draw.text((label_left+12,label_top+26),note,font=small,fill='#e6eef9')
+  if estimate:draw.text((32,605),'P/L estimates at the pending entry price, before fees and gaps.',font=small,fill='#9db0cb')
+ else:
+  draw.text((32,605),f"O {signal['open']:.{decimals}f}    H {signal['high']:.{decimals}f}    L {signal['low']:.{decimals}f}    C {signal['close']:.{decimals}f}",font=normal,fill='#d9e6f6')
  draw.text((32,644),'TradeTrace  |  Broker candles  |  Time axis: UTC',font=small,fill='#8196b2')
  output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()

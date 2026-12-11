@@ -6,6 +6,15 @@ from terminal import Terminal
 
 
 class TerminalTests(unittest.TestCase):
+    def test_telegram_preview_extends_broker_token_without_changing_default(self):
+        normal=self.terminal.preview(self.body)
+        before=time.monotonic()
+        telegram=self.terminal.preview(self.body,valid_for=300)
+        self.assertEqual(normal['expires_in'],60)
+        self.assertEqual(telegram['expires_in'],300)
+        expiry=self.terminal.previews[telegram['preview']]['expires']
+        self.assertGreaterEqual(expiry,before+300)
+
     def test_telegram_review_guard_runs_before_order_send(self):
         guard = Mock(side_effect=ValueError('The reviewed quote changed.'))
         preview = self.terminal.preview(self.body)

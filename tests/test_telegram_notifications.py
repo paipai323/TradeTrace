@@ -13,6 +13,15 @@ class Response:
  def __exit__(self,*args):pass
  def read(self,size):return json.dumps(self.value).encode()
 class TelegramTests(unittest.TestCase):
+ def test_trade_review_photo_keeps_the_approval_keyboard(self):
+  self.client.save(dict(token=TOKEN,chat_id='12345678'))
+  self.client.trade_message('Fixed entry 1.1',[[('Approve & send','nw:a:code:approval')]],self.client.revision,photo=b'fixture-png')
+  request,_=self.calls[-1]
+  self.assertTrue(request.full_url.endswith('/sendPhoto'))
+  self.assertIn(b'name="caption"',request.data)
+  self.assertIn(b'name="reply_markup"',request.data)
+  self.assertIn(b'nw:a:code:approval',request.data)
+  self.assertIn(b'fixture-png',request.data)
  def test_trade_approval_uses_private_chat_keyboard_and_updates(self):
   self.client.save(dict(token=TOKEN,chat_id='12345678'))
   revision=self.client.revision

@@ -594,7 +594,7 @@ class Terminal:
         return self.preview(dict(operation='modify',order=str(body.get('order','')),price=body.get('price'),
                                  sl=body.get('sl',0),tp=body.get('tp',0)))
 
-    def preview(self, body):
+    def preview(self, body, *, valid_for=60):
         request, account = self.request(body)
         manual_expiration=request.get('expiration') if isinstance(body.get('pending_expiry'),dict) and body['pending_expiry'].get('mode')=='CANDLES' else None
         if 'pending_expiry' in body:body={**body,'pending_expiry':dict(body['pending_expiry'])}
@@ -617,8 +617,8 @@ class Terminal:
         if len(self.previews) >= 100:
             raise ValueError('Too many previews. Wait a minute.')
         key = secrets.token_urlsafe(24)
-        self.previews[key] = dict(body=dict(body), request=dict(request), manual_expiration=manual_expiration, account=account.login, server=account.server, trade_mode=account.trade_mode, expires=now+60)
-        return dict(preview=key, request=request, expiration_utc=request['expiration']-self.broker_offset(request['symbol'],account) if request.get('expiration') else None, order_kind=resolved_kind, account=str(account.login), server=account.server, demo=account.trade_mode == self.bridge.mt.ACCOUNT_TRADE_MODE_DEMO, expires_in=60)
+        self.previews[key] = dict(body=dict(body), request=dict(request), manual_expiration=manual_expiration, account=account.login, server=account.server, trade_mode=account.trade_mode, expires=now+valid_for)
+        return dict(preview=key, request=request, expiration_utc=request['expiration']-self.broker_offset(request['symbol'],account) if request.get('expiration') else None, order_kind=resolved_kind, account=str(account.login), server=account.server, demo=account.trade_mode == self.bridge.mt.ACCOUNT_TRADE_MODE_DEMO, expires_in=valid_for)
 
     def submit(self, body, *, reviewed_guard=None):
         preview = self.previews.pop(str(body.get('preview', '')), None)

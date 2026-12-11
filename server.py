@@ -180,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith('/api/no-wick-alerts/'):
                 if not isinstance(body,dict):raise ValueError('Invalid alert request.')
                 action=self.path.rsplit('/',1)[1]
-                method={'drawings':no_wick_alerts.drawing_store.save,'status':lambda body:no_wick_alerts.status(),'save':no_wick_alerts.save,'start':no_wick_alerts.start,'stop':no_wick_alerts.stop,'test':no_wick_alerts.test,'telegram-save':no_wick_alerts.telegram_save,'telegram-find':no_wick_alerts.telegram_find,'telegram-forget':no_wick_alerts.telegram_forget,'telegram-test':no_wick_alerts.telegram_test}.get(action)
+                method={'drawings':no_wick_alerts.drawing_store.save,'status':lambda body:no_wick_alerts.status(),'save':no_wick_alerts.save,'start':no_wick_alerts.start,'stop':no_wick_alerts.stop,'test':no_wick_alerts.test,'telegram-save':no_wick_alerts.telegram_save,'telegram-find':no_wick_alerts.telegram_find,'telegram-forget':no_wick_alerts.telegram_forget,'telegram-test':no_wick_alerts.telegram_test,'telegram-demo-test':no_wick_alerts.telegram_demo_test}.get(action)
                 if not method:raise ValueError('Unknown No Wick action.')
                 result=method(body)
             elif self.path.startswith('/api/external-eas/'):

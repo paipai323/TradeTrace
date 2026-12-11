@@ -59,10 +59,16 @@ class TelegramNotifications:
   with self.lock:
    if revision!=self.revision or not self.connection:raise ValueError('Telegram connection changed.')
    return self.connection.copy()
- def trade_message(self,message,buttons,revision):
+ def trade_message(self,message,buttons,revision,photo=None):
   connection=self._trade_connection(revision)
-  payload=dict(chat_id=connection['url'],text=message[:4000])
-  if buttons:payload['reply_markup']=dict(inline_keyboard=[[dict(text=label,callback_data=data) for label,data in row] for row in buttons])
+  payload=dict(chat_id=connection['url'])
+  if buttons:
+   keyboard=dict(inline_keyboard=[[dict(text=label,callback_data=data) for label,data in row] for row in buttons])
+   payload['reply_markup']=json.dumps(keyboard) if photo is not None else keyboard
+  if photo is not None:
+   payload['caption']=message[:1024]
+   return self._request(connection['key'],'sendPhoto',payload,photo=photo)
+  payload['text']=message[:4000]
   return self._request(connection['key'],'sendMessage',payload)
  def trade_updates(self,offset,revision):
   connection=self._trade_connection(revision)

@@ -2,6 +2,27 @@ import io
 import unittest
 from no_wick_chart import render_chart
 
+class OrderChartTests(unittest.TestCase):
+ def test_order_levels_outside_candles_are_included_with_distinct_colors(self):
+  from PIL import Image,ImageDraw
+  from unittest.mock import patch
+  snapshot=dict(symbol='EURUSDm',timeframe='M15',direction='BULL',candle=120,
+                bars=[dict(time=120,open=10,high=12,low=10,close=11)],
+                demo_test=True,order_levels=dict(entry=9,sl=8,tp=13),
+                order_estimate=dict(risk=20,reward=80,risk_pips=10,reward_pips=40,currency='USD'))
+  with patch.object(ImageDraw.ImageDraw,'text',autospec=True,side_effect=ImageDraw.ImageDraw.text) as text:
+   result=render_chart(snapshot)
+  labels=[call.args[2] for call in text.call_args_list]
+  self.assertIn('Est. loss 20.00 USD  |  10.0 pips',labels)
+  self.assertIn('Est. gain 80.00 USD  |  40.0 pips',labels)
+  for call in text.call_args_list:
+   if call.args[2] in ('Est. loss 20.00 USD  |  10.0 pips','Est. gain 80.00 USD  |  40.0 pips'):
+    self.assertGreater(call.args[1][0],805,'Order callouts are outside the candle plot')
+  with Image.open(io.BytesIO(result)) as chart:
+   for price,color in [(9,(140,184,255)),(8,(242,119,145)),(13,(66,213,177))]:
+    y=round(553-(price-7.4)/(13.6-7.4)*(553-165))
+    self.assertEqual(chart.getpixel((45,y)),color)
+
 class ChartTests(unittest.TestCase):
  def test_previous_bull_and_bear_arrows_exclude_dojis(self):
   from PIL import Image

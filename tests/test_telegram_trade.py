@@ -4,6 +4,7 @@ from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
 
 from telegram_trade import TelegramTradeApprovals, confirmed_swing, order_plan
+from no_wick_alerts import MT5NoWickFeed
 
 
 class TelegramTradeTests(unittest.TestCase):
@@ -22,18 +23,19 @@ class TelegramTradeTests(unittest.TestCase):
         self.mt = self.terminal.bridge.mt
         self.mt.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING=2
         self.mt.symbol_info.return_value=Row(point=.00001)
+        self.mt.ORDER_TYPE_BUY=0
         self.mt.order_calc_profit.return_value=-200
         self.sent=[]
         def submit(body, *, reviewed_guard):
             reviewed_guard(dict(self.request), self.account)
             self.sent.append(body)
-            return dict(retcode=10009,comment='Fixture',order='42',deal='43',volume=.5,price=1.1)
+            return dict(retcode=10008,comment='Fixture',order='42',deal='0',volume=0,price=0)
         self.terminal.submit.side_effect=submit
         item=dict(at=99,revision=3,generation=1,context=self.identity)
-        self.trades.offer(item,dict(symbol='EURUSD',timeframe='M15',direction='BULL'))
+        self.trades.offer(item,dict(symbol='EURUSD',timeframe='M15',direction='BULL',entry=1.1))
         self.code=next(iter(self.trades.offers))
         plan=patch('telegram_trade.order_plan',return_value=(
-            dict(symbol='EURUSD'),dict(price=1.1,risk=200,reward=200,budget=250,currency='USD')))
+            dict(symbol='EURUSD'),dict(price=1.1,risk=200,reward=200,budget=250,risk_pips=100,reward_pips=100,currency='USD')))
         self.plan=plan.start()
         self.addCleanup(plan.stop)
 
@@ -45,6 +47,10 @@ class TelegramTradeTests(unittest.TestCase):
         content, buttons=self.tap('nw:r:'+self.code)
         self.assertIn('2.5%',content)
         self.assertIn('SL 1.09',content)
+        self.assertIn('BUY LIMIT EURUSD',content)
+        self.assertIn('Fixed entry 1.1',content)
+        self.assertIn('Approval expires in 5 minutes',content)
+        self.assertEqual(self.terminal.preview.call_args.kwargs,dict(valid_for=300))
         return buttons[0][0][1]
 
     def test_edit_replaces_approval_and_only_current_approval_sends_once(self):
@@ -58,7 +64,8 @@ class TelegramTradeTests(unittest.TestCase):
         self.assertIsNone(self.tap(updated,sender=34))
         self.terminal.submit.assert_not_called()
         content,_=self.tap(updated)
-        self.assertIn('deal 43',content)
+        self.assertIn('Pending order accepted',content)
+        self.mt.order_calc_profit.assert_called_with(0,'EURUSD',.5,1.1,1.09)
         self.tap(updated)
         self.assertEqual(self.sent,[dict(preview='fake')])
 
@@ -83,7 +90,64 @@ class TelegramTradeTests(unittest.TestCase):
         self.tap(approval)
         self.terminal.submit.assert_not_called()
 
-    def test_quote_change_never_reaches_broker(self):
+    def test_five_minutes_start_at_review_even_near_alert_expiry(self):
+        now=[395]
+        self.monitor.clock=lambda:now[0]
+        self.monitor.last_tick=now[0]
+        with patch('telegram_trade.time.monotonic',side_effect=lambda:now[0]):
+            approval=self.review()
+            now[0]+=299
+            self.monitor.last_tick=now[0]
+            self.trades.offer(dict(at=now[0],revision=3,generation=1,context=self.identity),
+                              dict(symbol='EURUSD',timeframe='M15',direction='BULL',entry=1.1))
+            result,_=self.tap(approval)
+        self.assertIn('Pending order accepted',result)
+        self.assertEqual(self.sent,[dict(preview='fake')])
+
+    def test_demo_test_card_requires_demo_at_delivery_and_approval(self):
+        self.account.trade_mode=0
+        self.mt.ACCOUNT_TRADE_MODE_DEMO=0
+        self.terminal.connection.return_value=(self.mt,self.account)
+        item=dict(at=99,revision=3,generation=1,context=self.identity,demo_test=True)
+        signal=dict(symbol='EURUSD',timeframe='M15',direction='BULL')
+        self.account.trade_mode=2
+        self.assertIsNone(self.trades.offer(item,signal))
+        self.account.trade_mode=0
+        self.assertTrue(self.trades.offer(item,signal))
+        self.assertIn('DEMO TEST',self.monitor.telegram.trade_message.call_args.args[0])
+        self.code=next(reversed(self.trades.offers))
+        approval=self.review()
+        self.terminal.submit.assert_not_called()
+        self.account.trade_mode=2
+        self.tap(approval)
+        self.terminal.submit.assert_not_called()
+        self.account.trade_mode=0
+        self.tap(approval)
+        self.assertEqual(self.sent,[dict(preview='fake')])
+
+    def test_demo_uses_actual_closed_no_wick_with_valid_fixed_limit(self):
+        self.account.trade_mode=0
+        self.mt.ACCOUNT_TRADE_MODE_DEMO=0
+        self.mt.TIMEFRAME_M15=15
+        self.terminal.connection.return_value=(self.mt,self.account)
+        self.terminal.broker_offset.return_value=7200
+        self.mt.symbol_info.return_value=Row(point=.00001,trade_tick_size=.00001,trade_stops_level=10)
+        self.mt.symbol_info_tick.return_value=Row(bid=1.1005,ask=1.1006)
+        self.mt.copy_rates_from_pos.return_value=[
+            dict(time=900,open=1.099,low=1.099,high=1.101,close=1.100),
+            dict(time=1800,open=1.100,low=1.100,high=1.102,close=1.101),
+            dict(time=2700,open=1.101,low=1.101,high=1.103,close=1.102),
+        ]
+        feed=MT5NoWickFeed(self.terminal)
+        signal=feed.demo_review_signal(dict(symbol='EURUSDm',timeframe='M15',direction='BOTH'))
+        self.mt.copy_rates_from_pos.assert_called_with('EURUSDm',15,1,120)
+        self.assertEqual((signal['direction'],signal['entry'],signal['chart']['candle']),('BULL',1.100,1800))
+        self.assertEqual(len(signal['chart']['bars']),2)
+        self.assertTrue(signal['chart']['historical_signal'])
+        with self.assertRaisesRegex(ValueError,'No closed'):
+            feed.demo_review_signal(dict(symbol='EURUSDm',timeframe='M15',direction='BEAR'))
+
+    def test_change_to_fixed_entry_never_reaches_broker(self):
         approval=self.review()
         preview=self.trades.offers[self.code]['approval'][1]
         preview['request']=dict(self.request,price=1.1001)
@@ -97,6 +161,21 @@ class TelegramTradeTests(unittest.TestCase):
         self.tap(approval)
         self.terminal.submit.assert_not_called()
 
+    def test_review_renders_levels_and_sends_photo_with_approval_without_submitting(self):
+        self.trades.offers[self.code]['chart'] = dict(symbol='EURUSD',timeframe='M15',bars=[{}])
+        callback = dict(id='callback',data='nw:r:'+self.code,**{'from':dict(id=12)},
+                        message=dict(chat=dict(type='private',id=12)))
+        self.monitor.telegram.status.return_value=dict(configured=True)
+        self.monitor.telegram.trade_updates.return_value=('12',[dict(update_id=1,callback_query=callback)])
+        with patch('telegram_trade.render_chart',return_value=b'fixture-png') as render:
+            self.trades.poll()
+        self.assertEqual(render.call_args.args[0]['order_levels'],dict(entry=1.1,sl=1.09,tp=1.11))
+        self.assertEqual(render.call_args.args[0]['order_estimate'],dict(risk=200,reward=200,risk_pips=100,reward_pips=100,currency='USD'))
+        sent=self.monitor.telegram.trade_message.call_args
+        self.assertEqual(sent.kwargs['photo'],b'fixture-png')
+        self.assertEqual(sent.args[1][0][0][0],'Approve & send')
+        self.terminal.submit.assert_not_called()
+
     def test_strict_bos_uses_close(self):
         # Two rising swing pairs establish bullish structure in the shared engine.
         highs=[10,11,15,11,10,10,11,16,11,11,12,12,17,17]
@@ -106,19 +185,43 @@ class TelegramTradeTests(unittest.TestCase):
         bars[-1]['close']=16.5
         self.assertEqual(confirmed_swing(bars,'BUY'),8)
 
+    def test_bos_accepts_latest_opposite_swing_before_the_broken_level(self):
+        highs=[10,10,10,11,12,15,13,12,12,12,13,16,14,14,17,17]
+        lows=[8,7,6,8,9,10,9,8,7,9,10,11,12,12,13,14]
+        bars=[dict(time=i+1,high=h,low=l,open=(h+l)/2,close=(h+l)/2) for i,(h,l) in enumerate(zip(highs,lows))]
+        bars[-1]['close']=16.5
+        mirrored=[dict(time=b['time'],high=30-b['low'],low=30-b['high'],open=30-b['open'],close=30-b['close']) for b in bars]
+        for side,history,price in [('BUY',bars,7),('SELL',mirrored,23)]:
+            with self.subTest(side=side):
+                self.assertIsNone(confirmed_swing(history[:-1],side),'Wick alone does not confirm BOS')
+                self.assertEqual(confirmed_swing(history,side),price)
+
     def test_stop_buffer_pips_and_lots_use_broker_equity(self):
         self.plan.side_effect=order_plan
         self.terminal.connection.return_value=(self.mt,self.account)
-        self.mt.symbol_info.return_value=Row(point=.00001,trade_tick_size=.00001,digits=5,volume_min=.01,volume_step=.01,volume_max=10)
-        self.mt.symbol_info_tick.return_value=Row(bid=1.0999,ask=1.1)
+        self.mt.symbol_info.return_value=Row(point=.00001,trade_tick_size=.00001,digits=5,volume_min=.01,volume_step=.01,volume_max=10,trade_stops_level=0)
+        self.mt.symbol_info_tick.return_value=Row(bid=1.1009,ask=1.101)
         self.mt.ORDER_TYPE_BUY=0
         self.mt.order_calc_profit.side_effect=lambda side,symbol,volume,entry,stop:(stop-entry)*100000*volume
-        offer=dict(symbol='EURUSD',side='BUY',swing=1.098)
+        offer=dict(symbol='EURUSD',side='BUY',swing=1.098,entry=1.1)
         body,plan=order_plan(self.terminal,offer,2)
         self.assertAlmostEqual(body['sl'],1.0978)
         self.assertAlmostEqual(body['tp'],1.1022)
+        self.assertEqual((body['order_kind'],body['price']),('LIMIT',1.1))
         self.assertEqual(plan['budget'],250)
-        self.assertLessEqual(plan['adverse_loss'],250)
+        self.assertAlmostEqual(plan['risk_pips'],22)
+        self.assertAlmostEqual(plan['reward_pips'],22)
+        self.assertLessEqual(plan['risk'],250)
+        self.mt.symbol_info_tick.return_value=Row(bid=1.1019,ask=1.102)
+        self.assertEqual(order_plan(self.terminal,offer,2)[0],body)
         edited,_=order_plan(self.terminal,offer,2,(1.099,1.104))
         self.assertGreater(edited['volume'],body['volume'])
         self.assertEqual(edited['tp'],1.104)
+
+        self.mt.symbol_info_tick.return_value=Row(bid=1.0998,ask=1.0999)
+        with self.assertRaisesRegex(ValueError,'already crossed'):
+            order_plan(self.terminal,offer,2)
+        self.mt.ORDER_TYPE_SELL=1
+        self.mt.order_calc_profit.side_effect=lambda side,symbol,volume,entry,stop:(entry-stop)*100000*volume
+        sell,_=order_plan(self.terminal,dict(symbol='EURUSD',side='SELL',entry=1.1,swing=1.102),2)
+        self.assertEqual((sell['order_kind'],sell['price'],sell['sl'],sell['tp']),('LIMIT',1.1,1.1022,1.0978))
