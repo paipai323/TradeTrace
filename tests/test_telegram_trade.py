@@ -35,7 +35,8 @@ class TelegramTradeTests(unittest.TestCase):
         self.trades.offer(item,dict(symbol='EURUSD',timeframe='M15',direction='BULL',entry=1.1))
         self.code=next(iter(self.trades.offers))
         plan=patch('telegram_trade.order_plan',return_value=(
-            dict(symbol='EURUSD'),dict(price=1.1,risk=200,reward=200,budget=250,risk_pips=100,reward_pips=100,currency='USD')))
+            dict(symbol='EURUSD'),dict(price=1.1,risk=200,reward=200,budget=250,risk_pips=100,reward_pips=100,
+                                       risk_percent=2.5,suggested_tp=1.11,currency='USD')))
         self.plan=plan.start()
         self.addCleanup(plan.stop)
 
@@ -160,6 +161,51 @@ class TelegramTradeTests(unittest.TestCase):
         self.tap('nw:s:'+self.code)
         self.tap(approval)
         self.terminal.submit.assert_not_called()
+
+    def test_button_edits_keep_tp_until_apply_and_only_latest_approval_places_order(self):
+        self.plan.side_effect=order_plan
+        self.terminal.connection.return_value=(self.mt,self.account)
+        self.mt.symbol_info.return_value=Row(point=.00001,trade_tick_size=.00001,digits=5,volume_min=.01,
+            volume_step=.01,volume_max=10,trade_stops_level=0)
+        self.mt.symbol_info_tick.return_value=Row(bid=1.1019,ask=1.102)
+        self.mt.order_calc_profit.side_effect=lambda side,symbol,volume,entry,exit:(exit-entry)*100000*volume
+        offer=self.trades.offers[self.code]
+        offer['swing']=1.098
+
+        def preview(body, *, valid_for):
+            self.request=dict(symbol=body['symbol'],price=body['price'],sl=body['sl'],
+                              tp=body['tp'],volume=body['volume'],deviation=20,type=0)
+            return dict(preview='fake',request=self.request,account='12',server='Demo',demo=True)
+        self.terminal.preview.side_effect=preview
+        _,buttons=self.tap('nw:r:'+self.code)
+        first=buttons[0][0][1]
+        initial_tp=self.request['tp']
+        initial_volume=self.request['volume']
+
+        def edit(field,value):
+            prompt,_,options=self.tap(f'nw:f:{self.code}:{field}')
+            self.assertTrue(options['force_reply'])
+            self.tap(first)
+            update=dict(chat=dict(type='private',id=12),text=value,**{'from':dict(id=12)},
+                        reply_to_message=dict(text=prompt,**{'from':dict(is_bot=True)}))
+            return self.trades.handle(dict(message=update),'12',3)
+
+        text,_=edit('sl','1.099')
+        self.assertEqual(self.request['tp'],initial_tp)
+        self.assertIn('Suggested 1:1 TP 1.101',text)
+        self.assertGreater(self.request['volume'],initial_volume)
+        edit('entry','1.1001')
+        self.assertEqual(self.request['tp'],initial_tp)
+        text,_=edit('risk','1.25%')
+        self.assertIn('1.25% equity budget',text)
+        edit('tp','1.102')
+        self.assertEqual(self.request['tp'],1.102)
+        _,buttons=self.tap('nw:t:'+self.code)
+        self.assertAlmostEqual(self.request['tp'],1.1012)
+        self.terminal.submit.assert_not_called()
+        result,_=self.tap(buttons[0][0][1])
+        self.assertIn('Pending order accepted',result)
+        self.assertEqual(self.sent,[dict(preview='fake')])
 
     def test_review_renders_levels_and_sends_photo_with_approval_without_submitting(self):
         self.trades.offers[self.code]['chart'] = dict(symbol='EURUSD',timeframe='M15',bars=[{}])

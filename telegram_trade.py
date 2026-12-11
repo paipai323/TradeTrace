@@ -8,6 +8,13 @@ from no_wick_chart import render_chart
 from telegram_positions import ACCOUNT_MENU, TelegramPositions
 
 APPROVAL_SECONDS=300
+EDIT_FIELDS={'risk':'Risk %','entry':'Entry','sl':'SL','tp':'TP'}
+
+
+class InvalidTarget(ValueError):
+    def __init__(self,suggested):
+        super().__init__('The current TP is on the wrong side of the entry.')
+        self.suggested=suggested
 
 
 def confirmed_swing(bars, side):
@@ -53,21 +60,23 @@ def order_plan(terminal, offer, buffer_pips, levels=None):
     if gap <= 0 or gap + unit * 1e-6 < distance:
         raise ValueError(f'The {side.lower()} limit at {entry:g} is too close to the current quote or is already crossed.')
 
-    if levels is None:
+    stop,target=levels or (None,None)
+    if stop is None:
         anchor = offer.get('swing')
         if not anchor:
             raise ValueError('No matching BOS-confirmed swing. Enter a stop manually.')
         stop = rounded(anchor - sign * buffer_pips * pip, sign < 0)
-        target = None
-    else:
-        stop, target = levels
     if not math.isfinite(stop) or stop <= 0 or sign * (entry - stop) <= 0:
         raise ValueError('The stop must be on the loss side of the limit entry.')
+    suggested=rounded(entry + (entry - stop), sign > 0)
     if target is None:
-        target = rounded(entry + (entry - stop), sign > 0)
+        target = suggested
     if not math.isfinite(target) or target <= 0 or sign * (target - entry) <= 0:
-        raise ValueError('The target must be on the profit side of the limit entry.')
-    budget = account.equity * .025
+        raise InvalidTarget(suggested if suggested>0 else None)
+    risk_percent=offer.get('risk_percent',2.5)
+    if not math.isfinite(risk_percent) or not .01<=risk_percent<=100:
+        raise ValueError('Enter an equity risk from 0.01% to 100%.')
+    budget = account.equity * risk_percent/100
     action = mt.ORDER_TYPE_BUY if side == 'BUY' else mt.ORDER_TYPE_SELL
     def loss(volume):
         value = mt.order_calc_profit(action, symbol, volume, entry, stop)
@@ -79,15 +88,16 @@ def order_plan(terminal, offer, buffer_pips, levels=None):
     raw = min(info.volume_max, budget * info.volume_min / minimum_loss)
     volume = round(math.floor(raw / info.volume_step + 1e-9) * info.volume_step, 8)
     if volume < info.volume_min:
-        raise ValueError('The minimum broker lot exceeds the 2.5% equity budget.')
+        raise ValueError(f'The minimum broker lot exceeds the {risk_percent:g}% equity budget.')
     risk = loss(volume)
     if risk > budget + 1e-8:
-        raise ValueError('The rounded lots exceed the 2.5% equity budget.')
+        raise ValueError(f'The rounded lots exceed the {risk_percent:g}% equity budget.')
     reward = mt.order_calc_profit(action, symbol, volume, entry, target)
     if reward is None or not math.isfinite(reward) or reward <= 0:
         raise ValueError('MT5 could not estimate the reward at the target.')
     body = dict(symbol=symbol, side=side, order_kind='LIMIT', price=entry, volume=volume, sl=stop, tp=target)
     return body, dict(price=entry, risk=risk, reward=reward, budget=budget,
+                      risk_percent=risk_percent,suggested_tp=suggested if suggested>0 else None,
                       risk_pips=abs(entry-stop)/pip, reward_pips=abs(target-entry)/pip,
                       currency=account.currency, equity=account.equity)
 
@@ -131,10 +141,8 @@ class TelegramTradeApprovals:
             if not self.valid(item):
                 return
             now = m.clock()
-            monotonic_now=time.monotonic()
             self.offers = {key: value for key, value in self.offers.items()
-                           if 0 <= now - value['at'] <= 300 or
-                           (value.get('approval') and monotonic_now < value['approval'][3])}
+                           if 0 <= now - value.get('review_context',value['item'])['at'] <= APPROVAL_SECONDS}
             if len(self.offers) >= 100:
                 return
             code = secrets.token_urlsafe(9)
@@ -155,12 +163,21 @@ class TelegramTradeApprovals:
         m.telegram.trade_message(message, [[('Review trade', 'nw:r:'+code), ('Skip', 'nw:s:'+code)],ACCOUNT_MENU], item['revision'],photo=photo)
         return True
 
+    def edit_buttons(self,code,suggested=None):
+        buttons=[[(EDIT_FIELDS[field],f'nw:f:{code}:{field}') for field in ('risk','entry')],
+                 [(EDIT_FIELDS[field],f'nw:f:{code}:{field}') for field in ('sl','tp')]]
+        if suggested is not None:
+            buttons.append([('Use 1:1 TP',f'nw:t:{code}')])
+        return buttons
+
     def review(self, code, offer):
         config = self.monitor.active_config['telegram_orders']
-        commands = f"To edit, send /levels {code} SL TP (use auto for a 1:1 TP)."
         offer.pop('approval', None)
+        offer.pop('prompt', None)
+        suggested=None
         try:
             body, plan = order_plan(self.terminal, offer, config['buffer_pips'], offer.get('levels'))
+            suggested=plan['suggested_tp']
             preview = self.terminal.preview(body,valid_for=APPROVAL_SECONDS)
             if offer['item'].get('demo_test') and not preview['demo']:
                 return 'Demo test cancelled. The current account is live.', []
@@ -168,18 +185,24 @@ class TelegramTradeApprovals:
             if request['price'] != plan['price']:
                 return 'The broker preview did not preserve the fixed entry. No order sent.', []
         except ValueError as error:
-            return f"{offer['symbol']} {offer['side']} · {error}\n{commands}", [[('Review trade', 'nw:r:'+code), ('Skip', 'nw:s:'+code)]]
+            if isinstance(error,InvalidTarget):suggested=error.suggested
+            suggestion=f'\nSuggested 1:1 TP {suggested:g}.' if suggested is not None else ''
+            return (f"{offer['symbol']} {offer['side']} · {error}{suggestion}",
+                    self.edit_buttons(code,suggested)+[[('Review trade','nw:r:'+code),('Skip','nw:s:'+code)]])
         approval = secrets.token_urlsafe(12)
         reviewed_context=dict(offer['item'],at=self.monitor.clock())
+        offer['review_context']=reviewed_context
         offer['approval'] = (approval, preview, plan, time.monotonic()+APPROVAL_SECONDS,reviewed_context)
+        offer['levels']=(request['sl'],request['tp'])
         purpose = ('DEMO TEST · historical ' if offer['item'].get('demo_test') else '')+offer['timeframe']+' No Wick'
         title = (f"{'DEMO' if preview['demo'] else 'LIVE'} · {preview['account']} · {preview['server']}\n"
                  f"{offer['side']} LIMIT {offer['symbol']} · {purpose} · {request['volume']:g} lots\n")
         prices = f"Fixed entry {request['price']:g} · SL {request['sl']:g} · TP {request['tp']:g}\n"
+        suggestion=f'Suggested 1:1 TP {suggested:g}. ' if suggested is not None else ''
         details = (f"🔴 Est. loss {plan['risk']:.2f} {plan['currency']} · 🟢 Est. gain {plan['reward']:.2f} {plan['currency']} "
-                   f"(1:{plan['reward']/plan['risk']:.2f}, 2.5% equity budget). Fees and gaps excluded.\n"
-                   f"{commands}\nOrder stays open until filled or cancelled. Approval expires in 5 minutes.")
-        buttons = [[('Approve & send', 'nw:a:'+code+':'+approval), ('Skip', 'nw:s:'+code)],ACCOUNT_MENU]
+                   f"(1:{plan['reward']/plan['risk']:.2f}, {plan['risk_percent']:g}% equity budget). Fees and gaps excluded.\n"
+                   f"{suggestion}Order stays open until filled or cancelled. Approval expires in 5 minutes.")
+        buttons = [[('Approve & send', 'nw:a:'+code+':'+approval), ('Skip', 'nw:s:'+code)]]+self.edit_buttons(code,suggested)+[ACCOUNT_MENU]
         if offer.get('chart'):
             snapshot=dict(offer['chart'], order_levels=dict(entry=request['price'],sl=request['sl'],tp=request['tp']),
                           order_estimate={key:plan[key] for key in ('risk','reward','risk_pips','reward_pips','currency')},
@@ -213,7 +236,7 @@ class TelegramTradeApprovals:
             action = mt.ORDER_TYPE_BUY if offer['side'] == 'BUY' else mt.ORDER_TYPE_SELL
             loss = mt.order_calc_profit(action,request['symbol'],request['volume'],request['price'],request['sl'])
             if (not math.isfinite(account.equity) or loss is None or not math.isfinite(loss) or loss >= 0
-                    or -loss > min(plan['budget'], account.equity*.025) + 1e-8):
+                    or -loss > min(plan['budget'], account.equity*plan['risk_percent']/100) + 1e-8):
                 raise ValueError('The reviewed volume exceeds the current risk budget.')
             self.offers.pop(code, None)
             consumed = True
@@ -229,6 +252,26 @@ class TelegramTradeApprovals:
         result_text = (f"{status} · MT5 {result['retcode']}: {result['comment']}\n"
                        f"Order {result['order']} · requested entry {preview['request']['price']:g}")
         return result_text, [ACCOUNT_MENU]
+
+    def prompt_edit(self,offer,field):
+        offer.pop('approval',None)
+        prompt=f"{offer['symbol']} {offer['side']} LIMIT · {EDIT_FIELDS[field]}\nReply with the new value (e.g. {'2.5' if field=='risk' else '1.08000'}).\nEdit {secrets.token_urlsafe(6)}"
+        offer['prompt']=(field,prompt)
+        return prompt,[],dict(force_reply=True)
+
+    def receive_edit(self,code,offer,field,text):
+        try:
+            value=float(text.removesuffix('%') if field=='risk' else text)
+            if not math.isfinite(value) or value<=0 or (field=='risk' and not .01<=value<=100):
+                raise ValueError
+        except ValueError:
+            return self.prompt_edit(offer,field)
+        stop,target=offer.get('levels') or (None,None)
+        if field=='risk':offer['risk_percent']=value
+        elif field=='entry':offer['entry']=value
+        elif field=='sl':offer['levels']=(value,target)
+        elif field=='tp':offer['levels']=(stop,value)
+        return self.review(code,offer)
 
     def handle(self, update, chat_id, revision):
         callback = update.get('callback_query')
@@ -250,22 +293,31 @@ class TelegramTradeApprovals:
             if len(parts) not in (3,4) or parts[0] != 'nw':
                 return None
             _, action, code, *rest = parts
-            if (action in ('r','s') and rest) or (action=='a' and len(rest)!=1):
+            if (action in ('r','s','t') and rest) or (action in ('a','f') and len(rest)!=1):
                 return None
         else:
-            parts = str(message.get('text', '')).split()
-            if len(parts) != 4 or parts[0] != '/levels':
+            text=str(message.get('text','')).strip()
+            parts=text.split()
+            reply=message.get('reply_to_message') or {}
+            if len(parts)==4 and parts[0]=='/levels':
+                _,code,*rest=parts
+                action='edit'
+            elif reply.get('from',{}).get('is_bot') is True and reply.get('text'):
+                action='reply'
+                code=None
+                rest=[reply['text'],text]
+            else:
                 return None
-            _, code, *rest = parts
-            action = 'edit'
         with self.monitor.api_lock, self.monitor.lock:
             if revision != self.monitor.telegram.revision:
                 return None
+            if action=='reply':
+                code=next((key for key,value in self.offers.items() if (value.get('prompt') or (None,None))[1]==rest[0]),None)
+                if not code:return None
             offer = self.offers.get(code)
             if not offer:
                 return 'Alert expired or monitoring/account changed. No order sent.', []
-            approval=offer.get('approval')
-            context=approval[4] if action in ('a','s') and approval else offer['item']
+            context=offer.get('review_context',offer['item'])
             if not self.valid(context):
                 return 'Alert expired or monitoring/account changed. No order sent.', []
             if action == 's':
@@ -275,6 +327,14 @@ class TelegramTradeApprovals:
                 return self.review(code, offer)
             if action == 'a':
                 return self.approve(code, offer, rest[0])
+            if action=='f' and rest[0] in EDIT_FIELDS:
+                return self.prompt_edit(offer,rest[0])
+            if action=='reply':
+                return self.receive_edit(code,offer,offer['prompt'][0],rest[1])
+            if action=='t':
+                stop,_=offer.get('levels') or (None,None)
+                offer['levels']=(stop,None)
+                return self.review(code,offer)
             if action == 'edit':
                 try:
                     stop = float(rest[0])
@@ -311,7 +371,8 @@ class TelegramTradeApprovals:
                 finally:
                     message,buttons,*charts=result
                     photo=None
-                    if charts:
+                    force_reply=bool(charts and charts[0].get('force_reply'))
+                    if charts and not force_reply:
                         try:photo=render_chart(charts[0])
                         except Exception:pass  # Keep exact prices in the text fallback.
-                    m.telegram.trade_message(message,buttons,revision,photo=photo)
+                    m.telegram.trade_message(message,buttons,revision,photo=photo,force_reply=force_reply)
