@@ -18,7 +18,8 @@ from notification_drawings import NotificationDrawings,symbol_key
 from no_wick_history import NoWickHistory
 
 FRAMES=['M1','M2','M3','M4','M5','M6','M10','M12','M15','M20','M30','H1','H2','H3','H4','H6','H8','H12','D1','W1','MN1']
-def default_config():return dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[],channels=dict(desktop=True,sound=True))
+def default_telegram_orders():return dict(enabled=True,buffer_pips=2)
+def default_config():return dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[],channels=dict(desktop=True,sound=True),telegram_orders=default_telegram_orders())
 def settings(value):
  if not isinstance(value,dict) or value.get('direction') not in ('BULL','BEAR','BOTH'):raise ValueError('Choose bullish, bearish or both.')
  frames=value.get('timeframes')
@@ -44,7 +45,7 @@ def validate_config(value,known):
   if row['mode']=='custom':item['settings']=effective
   clean.append(item);pairs.extend(dict(symbol=symbol,timeframe=frame,direction=effective['direction']) for frame in effective['timeframes'])
  if len(pairs)>100:raise ValueError('Maximum 100 symbol/timeframe combinations.')
- config=dict(shared=shared,symbols=clean,channels=copy.deepcopy(channels))
+ config=dict(shared=shared,symbols=clean,channels=copy.deepcopy(channels),telegram_orders=default_telegram_orders())
  if 'telegram_orders' in value:
   orders=value['telegram_orders']
   if not isinstance(orders,dict) or type(orders.get('enabled')) is not bool:

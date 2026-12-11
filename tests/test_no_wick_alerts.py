@@ -54,6 +54,14 @@ class Notifier:
  def close(self):pass
  def pump(self):pass
 class AlertsTests(unittest.TestCase):
+ def test_telegram_order_review_defaults_on_and_preserves_opt_out(self):
+  legacy=copy.deepcopy(self.config);legacy.pop('telegram_orders')
+  config,_=validate_config(legacy,['EURUSD','XAUUSD'])
+  self.assertEqual(config['telegram_orders'],dict(enabled=True,buffer_pips=2))
+  self.assertEqual(config['channels'],legacy['channels'])
+  legacy['telegram_orders']=dict(enabled=False,buffer_pips=3)
+  config,_=validate_config(legacy,['EURUSD','XAUUSD'])
+  self.assertEqual(config['telegram_orders'],legacy['telegram_orders'])
  def test_legacy_account_list_is_migrated_when_new_account_has_no_list(self):
   import json
   self.path.write_text(json.dumps(dict(version=1,drafts={self.manager._key(self.feed.context()):self.config})))
@@ -122,7 +130,7 @@ class AlertsTests(unittest.TestCase):
   self.feed.read=stale;self.single();self.manager.tick();self.next(900,1200);self.manager.dispatch_once();self.assertEqual(self.notifier.sent,[])
  def setUp(self):
   self.folder=tempfile.TemporaryDirectory();self.addCleanup(self.folder.cleanup);self.now=1000.;self.feed=Feed(lambda:self.now);self.notifier=Notifier();self.path=Path(self.folder.name)/'draft.json';self.manager=NoWickAlerts(self.feed,self.path,threading.RLock(),notifier=self.notifier,clock=lambda:self.now)
-  self.config=dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[dict(symbol='EURUSD',mode='shared'),dict(symbol='XAUUSD',mode='custom',settings=dict(timeframes=['H1'],direction='BEAR'))],channels=dict(desktop=True,sound=True))
+  self.config=dict(shared=dict(timeframes=['M5','M15'],direction='BOTH'),symbols=[dict(symbol='EURUSD',mode='shared'),dict(symbol='XAUUSD',mode='custom',settings=dict(timeframes=['H1'],direction='BEAR'))],channels=dict(desktop=True,sound=True),telegram_orders=dict(enabled=True,buffer_pips=2))
   self.body=dict(expected_account='123',expected_server='Demo',expected_terminal_data_path='C:/MT5',config=self.config)
  def single(self):self.config['symbols']=self.config['symbols'][:1];self.config['shared']['timeframes']=['M5'];self.manager.start(self.body)
  def next(self,closed,forming):self.now+=1;self.feed.closed=closed;self.feed.forming=forming;self.manager.tick()
