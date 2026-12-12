@@ -11,6 +11,7 @@ import time
 from ea_bridge import atomic,read_json
 from desktop_notifications import WindowsDesktopNotifier
 from telegram_trade import TelegramTradeApprovals
+from telegram_accounts import TelegramAccounts
 from credentials import KeyStore
 from telegram_notifications import TelegramNotifications
 from no_wick_chart import render_chart
@@ -61,7 +62,7 @@ def config_symbols(value):return [row['symbol'] for row in value.get('symbols',[
 def resolve_alert_symbols(config,ctx):
  known=ctx['symbols'];preferred=ctx.get('tradable_symbols',known);mapped={};rows=[];seen=set();missing=[]
  for row in config['symbols']:
-  symbol=row['symbol'];key=symbol_key(symbol);matches=[name for name in preferred if symbol_key(name)==key]
+  symbol=row['symbol'];key=symbol_key(symbol,standard_suffix=True);matches=[name for name in preferred if symbol_key(name,standard_suffix=True)==key]
   actual=symbol if symbol in preferred else key if key in preferred else matches[0] if len(matches)==1 else symbol if symbol in known and not matches else None
   mapped[symbol]=actual
   if actual is None:missing.append(symbol)
@@ -91,8 +92,35 @@ class MT5NoWickFeed:
               bars=bars[max(0,index-59):index+1],broker_time_offset=self.terminal.broker_offset(symbol,account),
               demo_test=True,historical_signal=True)
    self.terminal.bridge.check()
-   return dict(symbol=symbol,timeframe=frame,direction=direction,entry=entry,chart=chart)
+   return dict(symbol=symbol,timeframe=frame,direction=direction,entry=entry,chart=chart,
+               candle_utc=candle['time']-self.terminal.broker_offset(symbol,account))
   raise ValueError(f'No closed {symbol} {frame} No Wick in the last 120 candles has an open that still qualifies as a limit entry.')
+ def review_signal_on_account(self,signal):
+  ctx=self.context();mt,account=self.terminal.connection()
+  _,mapping,_=resolve_alert_symbols(dict(symbols=[dict(symbol=signal['symbol'])]),ctx)
+  symbol=mapping.get(signal['symbol']);frame=signal['timeframe']
+  if not symbol or symbol not in ctx['tradable_symbols']:
+   raise ValueError('This signal has no matching tradable symbol on the selected account.')
+  if not mt.symbol_select(symbol,True):raise ValueError('MT5 could not select the destination symbol.')
+  tick=mt.symbol_info_tick(symbol)
+  if tick is None or not self.terminal.fresh_quote(tick,symbol,account):
+   raise ValueError('Waiting for a fresh quote on this account. Tap Review trade again.')
+  offset=self.terminal.broker_offset(symbol,account)
+  target=signal.get('candle_utc')
+  if target is None:raise ValueError('The source candle timestamp is unavailable.')
+  rows=mt.copy_rates_from_pos(symbol,getattr(mt,'TIMEFRAME_'+frame),1,180)
+  if rows is None or not len(rows):raise ValueError('The selected account has no closed candle history.')
+  bars=[{key:float(row[key]) if key!='time' else int(row[key]) for key in ('time','open','high','low','close')} for row in rows]
+  index=next((i for i,b in enumerate(bars) if b['time']-offset==target),None)
+  if index is None or no_wick_direction(bars[index])!=signal['direction']:
+   raise ValueError('The same candle is not a matching No Wick on this account’s broker feed.')
+  self.terminal.bridge.check()
+  candle=bars[index]
+  chart=dict(symbol=symbol,timeframe=frame,direction=signal['direction'],candle=candle['time'],
+             bars=bars[max(0,index-59):index+1],broker_time_offset=offset)
+  if index+1<len(bars):chart['close_time']=bars[index+1]['time']
+  if (signal.get('chart') or {}).get('historical_signal'):chart['historical_signal']=True
+  return dict(signal,symbol=symbol,entry=candle['open'],chart=chart)
  def snapshot(self,pair,candle):
   before=self.context(False);mt=self.terminal.bridge.mt
   rates=mt.copy_rates_from_pos(pair['symbol'],getattr(mt,'TIMEFRAME_'+pair['timeframe']),0,61)
@@ -124,6 +152,7 @@ class NoWickAlerts:
  def __init__(self,feed,path,api_lock,notifier=None,clock=time.time,telegram=None):
   self.feed=feed;self.path=Path(path);self.api_lock=api_lock;self.lock=threading.RLock();self.notifier=notifier or WindowsDesktopNotifier();self.clock=clock;self.drafts={};self.warning='';self.events=deque(maxlen=100);self.queue=deque(maxlen=100);self.running=False;self.phase='stopped';self.message='Select symbols and click Start.';self.pairs=[];self.cursor=0;self.generation=0;self.revision='';self.run_context=None;self.last_context=None;self.last_tick=None;self.active_config=None;self.last_dispatch=None;self.shutdown=threading.Event();self.threads=[]
   self.telegram=telegram or TelegramNotifications(KeyStore(self.path.with_name('no-wick-telegram.bin')));self.phone_queue=deque(maxlen=100);self.last_phone=None
+  self.telegram_accounts=TelegramAccounts(self.path.with_name('no-wick-telegram-accounts.json'))
   self.telegram_trades=TelegramTradeApprovals(self,feed.terminal) if isinstance(feed,MT5NoWickFeed) else None
   self.shared_config=None
   if self.path.exists():
@@ -167,7 +196,7 @@ class NoWickAlerts:
    events=self.history.recent(self.clock())+[event for event in self.events if event['type']!='detected']
    events.sort(key=lambda event:event['at'])
    _,mapping,missing=resolve_alert_symbols(config,dict(connection,symbols=symbols))
-   return dict(telegram=self.telegram.status(),connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue)+len(self.phone_queue),events=events),config=config,symbol_mapping=mapping,unavailable_symbols=missing,symbols=symbols,frames=FRAMES,warning=self.warning or self.history.warning)
+   return dict(telegram=self.telegram.status(),telegram_accounts=self.telegram_accounts.public(connection),connection=connection,state=dict(phase=self.phase,message=self.message,revision=self.revision,pairs=public,queued=len(self.queue)+len(self.phone_queue),events=events),config=config,symbol_mapping=mapping,unavailable_symbols=missing,symbols=symbols,frames=FRAMES,warning=self.warning or self.history.warning)
  def _configured(self,body,ctx):
   value=body.get('config');names=config_symbols(value)
   if any(not 0<len(name)<=128 for name in names):raise ValueError('Choose valid broker symbol names.')
@@ -245,7 +274,7 @@ class NoWickAlerts:
     if self.active_config['channels'].get('telegram') and callable(getattr(self.feed,'snapshot',None)):
      try:chart=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,close_time=opened,broker_time_offset=data.get('broker_time_offset',0),bars=self.feed.snapshot(pair,closed),drawings=self.drawing_store.snapshot(pair['symbol']))
      except Exception:self._event('chart_unavailable','Chart history unavailable; Telegram will receive text only.')
-    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart,signal=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,entry=candle['open'])));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
+    self.queue.append(dict(test=False,generation=self.generation,at=now,channels=self.active_config['channels'],message=message,chart=chart,signal=dict(symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,entry=candle['open'],candle_utc=closed-data.get('broker_time_offset',0))));self._event('detected',message,symbol=pair['symbol'],timeframe=pair['timeframe'],direction=direction,candle=closed,account=self.run_context['account'],server=self.run_context['server'],terminal_data_path=self.run_context['terminal_data_path'])
    except ConnectionError as error:self._baseline();self.phase='paused';self.message=str(error)+' Alerts will resume from fresh candles, without history replay.'
    except Exception as error:pair.update(closed=0,forming=0,observed=None,state=str(error))
  def dispatch_once(self):
@@ -285,6 +314,37 @@ class NoWickAlerts:
  def telegram_forget(self,body):
   with self.api_lock,self.lock:
    self._identity(body,True);self.telegram.forget();self.phone_queue.clear();return self.status()
+ def telegram_account_save(self,body):
+  with self.api_lock,self.lock:
+   ctx=self._identity(body)
+   if not self.telegram_trades:raise ValueError('Connect MT5 before registering accounts.')
+   _,account=self.feed.terminal.connection()
+   self.telegram_accounts.save(ctx,account.trade_mode)
+   return self.status()
+ def telegram_account_remove(self,body):
+  with self.api_lock,self.lock:
+   ctx=self._identity(body)
+   self.telegram_accounts.remove(body.get('account_id'),ctx)
+   return self.status()
+ def switch_telegram_account(self,profile):
+  # The private picker calls this under the same locks as order submission.
+  bridge=self.feed.terminal.bridge
+  was_running=self.running
+  self._baseline()
+  if was_running:self.phase='paused'
+  try:
+   bridge.switch_saved_account(profile['account'],profile['server'],profile['mode'],profile['terminal_data_path'])
+  except ValueError:
+   if was_running:
+    try:
+     bridge.check()
+     self._context_changed(self._context())
+    except Exception:self.message='MT5 account switch could not be verified. Reconnect TradeTrace to resume monitoring.'
+   raise
+  ctx=self._context()
+  if was_running:self._context_changed(ctx)
+  self._event('telegram_account_switched','MT5 switched from the Telegram account picker.')
+  return ctx
  def telegram_test(self,body):
   with self.api_lock,self.lock:
    ctx=self._identity(body,True)

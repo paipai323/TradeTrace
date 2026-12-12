@@ -162,6 +162,38 @@ class TelegramTradeTests(unittest.TestCase):
         self.tap(approval)
         self.terminal.submit.assert_not_called()
 
+    def test_choose_account_rebuilds_review_and_disables_old_approval(self):
+        original_approval=self.review()
+        live=dict(self.identity,account='50',server='Live',mode=2)
+        self.monitor.telegram_accounts=Mock()
+        self.monitor.telegram_accounts.matching.return_value={'registered':live}
+        self.terminal.connection.return_value=(self.mt,Row(login=12,server='Demo',trade_mode=0))
+        self.mt.ACCOUNT_TRADE_MODE_DEMO=0
+        self.terminal.previews={'previous':'stale'}
+        self.monitor.phase='running'
+        self.monitor.feed.review_signal_on_account.return_value=dict(symbol='EURUSDm',entry=1.1,chart={'bars':[]})
+        def switch(profile):
+            self.monitor.generation+=1
+            self.monitor.feed.context.return_value=profile
+            self.terminal.preview.return_value=dict(preview='new-broker-review',request=self.request,
+                                                    account='50',server='Live',demo=False)
+            return profile
+        self.monitor.switch_telegram_account=Mock(side_effect=switch)
+        _,accounts=self.tap('nw:k:'+self.code)
+        self.assertIn('LIVE',accounts[1][0][0])
+        _,buttons=self.tap(accounts[1][0][1])
+        self.monitor.telegram_accounts.save.assert_called_once_with(self.identity,0)
+        self.monitor.switch_telegram_account.assert_called_once_with(live)
+        self.assertEqual(self.terminal.previews,{})
+        self.tap(original_approval)
+        self.terminal.submit.assert_not_called()
+        reply=self.tap(buttons[0][0][1])
+        self.assertIn('LIVE · 50 · Live',reply[0])
+        self.assertIn('EURUSDm',reply[0])
+        self.monitor.feed.review_signal_on_account.assert_called_once()
+        self.terminal.submit.assert_not_called()
+        self.assertNotEqual(reply[1][0][0][1],original_approval)
+
     def test_button_edits_keep_tp_until_apply_and_only_latest_approval_places_order(self):
         self.plan.side_effect=order_plan
         self.terminal.connection.return_value=(self.mt,self.account)

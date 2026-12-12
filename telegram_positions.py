@@ -8,7 +8,7 @@ WINDOW_SECONDS = 300
 PAGE_SIZE = 6
 OPEN_POSITIONS = ('Open positions', 'pt:list:0')
 PENDING_ORDERS = ('Pending orders', 'pt:orders:0')
-ACCOUNT_MENU = [OPEN_POSITIONS,PENDING_ORDERS]
+ACCOUNT_MENU = [OPEN_POSITIONS,PENDING_ORDERS,('Accounts','ac:menu')]
 ORDER_TYPES = {2:'Buy Limit',3:'Sell Limit',4:'Buy Stop',5:'Sell Stop',6:'Buy Stop Limit',7:'Sell Stop Limit'}
 
 

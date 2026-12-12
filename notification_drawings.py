@@ -6,9 +6,10 @@ import re
 import threading
 from ea_bridge import atomic,read_json
 
-def symbol_key(symbol):
+def symbol_key(symbol, *, standard_suffix=False):
  currencies=set('AUD CAD CHF EUR GBP JPY NZD USD XAU XAG SGD HKD NOK SEK DKK ZAR MXN TRY CNH CNY PLN CZK HUF THB'.split())
- match=re.fullmatch(r'([A-Z]{3})([A-Z]{3})(?:[._-]?(?:c|cent))?',symbol,re.I)
+ suffix='c|cent|m' if standard_suffix else 'c|cent'
+ match=re.fullmatch(r'([A-Z]{3})([A-Z]{3})(?:[._-]?(?:'+suffix+'))?',symbol,re.I)
  return (match[1]+match[2]).upper() if match and match[1].upper() in currencies and match[2].upper() in currencies else symbol
 
 def clean_drawings(value):

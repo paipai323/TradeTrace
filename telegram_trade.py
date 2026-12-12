@@ -110,6 +110,7 @@ class TelegramTradeApprovals:
         self.offset = None
         self.poll_revision = None
         self.positions = TelegramPositions(monitor,terminal)
+        self.account_menu=None
 
     def enabled(self):
         m = self.monitor
@@ -153,7 +154,7 @@ class TelegramTradeApprovals:
             context['demo_test'] = bool(item.get('demo_test'))
             self.offers[code] = dict(item=context,
                                      at=item['at'], symbol=signal['symbol'], side=side, timeframe=signal['timeframe'],
-                                     swing=swing, entry=signal.get('entry'), chart=chart)
+                                     swing=swing, entry=signal.get('entry'), chart=chart, source_signal=dict(signal))
             title = 'DEMO TEST · historical No Wick\n' if context['demo_test'] else ''
             message = f"{title}{signal['symbol']} {signal['timeframe']} · {side} LIMIT\nReview a pending order within 5 minutes."
         photo=None
@@ -170,15 +171,114 @@ class TelegramTradeApprovals:
             buttons.append([('Use 1:1 TP',f'nw:t:{code}')])
         return buttons
 
+    def pick_account(self, code=None, offer=None):
+        from no_wick_alerts import same_identity
+        m=self.monitor
+        if not self.positions.enabled():
+            return 'Enable Telegram order approvals in TradeTrace first.', []
+        try:
+            mt,account,_=self.positions.account()
+            context=m.feed.context(False)
+        except Exception:
+            return 'Connect TradeTrace to MT5 to choose an account.', []
+        registry=getattr(m,'telegram_accounts',None)
+        profiles=registry.matching(context) if registry else {}
+        demo_only=bool(offer and offer['item'].get('demo_test'))
+        choices={key:row for key,row in profiles.items() if not same_identity(context,row)
+                 and (not demo_only or row['mode']==mt.ACCOUNT_TRADE_MODE_DEMO)}
+        if not choices and offer is not None:
+            offer['account_selected']=True
+            return self.review(code,offer)
+        token=secrets.token_urlsafe(9)
+        self.account_menu=dict(token=token,context=context,revision=m.telegram.revision,
+                               generation=m.generation,expires=self.monitor.clock()+APPROVAL_SECONDS,offer=code)
+        buttons=[]
+        if offer is not None:
+            buttons.append([(f'Use current · {self.positions.account_title(mt,account)}',f'ac:{token}:current')])
+        for profile_id,row in choices.items():
+            mode={0:'DEMO',1:'CONTEST',2:'LIVE'}[row['mode']]
+            buttons.append([(f"{mode} · {row['account']} · {row['server']}"[:64],f'ac:{token}:{profile_id}')])
+        if not choices:
+            return (f'{self.positions.account_title(mt,account)} · Current account\n'
+                    'No other accounts are registered for this terminal. Sign in to the other account, reconnect '
+                    'TradeTrace and use Register current MT5 account in No Wick Alerts.'),[ACCOUNT_MENU]
+        return (f'{self.positions.account_title(mt,account)} · Current account\n'
+                'Choose an account to switch this terminal. The current account will stay available in the picker. '
+                'No order is placed by switching.'),buttons+[ACCOUNT_MENU]
+
+    def select_account(self, token, profile_id):
+        from no_wick_alerts import same_identity
+        m=self.monitor;menu=self.account_menu
+        if (not self.positions.enabled() or not menu or menu['token']!=token or menu['revision']!=m.telegram.revision
+                or menu['generation']!=m.generation or self.monitor.clock()>=menu['expires']):
+            return 'Account menu expired. Use /accounts or open the alert again.', []
+        try:
+            _,account,(login,server,path,mode)=self.positions.account()
+            current=dict(account=login,server=server,terminal_data_path=path)
+        except Exception:return 'Connect TradeTrace to MT5 first.', []
+        if not same_identity(current,menu['context']):
+            return 'MT5 account changed. Open a fresh account menu.', []
+        code=menu['offer'];offer=self.offers.get(code) if code else None
+        if code and (not offer or not self.valid(offer.get('review_context',offer['item']))):
+            return 'Order review expired. Wait for a fresh alert.', []
+        if profile_id=='current' and offer:
+            self.account_menu=None
+            offer['account_selected']=True
+            return self.review(code,offer)
+        registered=m.telegram_accounts.matching(current)
+        profile=registered.get(profile_id)
+        if not profile or (offer and offer['item'].get('demo_test') and profile['mode']!=0):
+            return 'This account is not available for this review.', []
+        if not any(same_identity(current,row) for row in registered.values()):
+            # Enrollment of the verified source preserves a return path even
+            # when the user only registered the destination account.
+            try:m.telegram_accounts.save(current,mode)
+            except (OSError,ValueError):
+                return 'TradeTrace could not remember the current account. MT5 was not switched.', []
+        self.account_menu=None
+        self.offers.clear()
+        self.positions.selections.clear()
+        self.positions.reviews.clear()
+        self.positions.order_selections.clear()
+        self.positions.cancellations.clear()
+        self.terminal.previews.clear()
+        try:context=m.switch_telegram_account(profile)
+        except ValueError as error:return f'{error} No order sent.', [ACCOUNT_MENU]
+        mode={0:'DEMO',1:'CONTEST',2:'LIVE'}[profile['mode']]
+        message=f"MT5 switched to {mode} · {profile['account']} · {profile['server']}."
+        if m.phase=='running':message+=' No Wick is starting a fresh baseline.'
+        elif m.running:message+=f' No Wick is paused: {m.message}'
+        else:message+=' No Wick is stopped.'
+        buttons=[ACCOUNT_MENU]
+        if offer and m.phase=='running':
+            new_code=secrets.token_urlsafe(9);now=m.clock()
+            new_item=dict(generation=m.generation,revision=m.telegram.revision,at=now,context=context,
+                          demo_test=offer['item'].get('demo_test',False))
+            self.offers[new_code]=dict(item=new_item,at=now,side=offer['side'],symbol=offer['source_signal']['symbol'],
+                                     timeframe=offer['timeframe'],source_signal=offer['source_signal'],
+                                     account_selected=True,rebuild_signal=True)
+            buttons.insert(0,[('Review trade',f'nw:r:{new_code}')])
+        return message,buttons
+
     def review(self, code, offer):
         config = self.monitor.active_config['telegram_orders']
         offer.pop('approval', None)
         offer.pop('prompt', None)
+        if offer.get('rebuild_signal'):
+            try:signal=self.monitor.feed.review_signal_on_account(offer['source_signal'])
+            except ValueError as error:
+                return f'{error} No order sent.', [[('Review trade',f'nw:r:{code}')],ACCOUNT_MENU]
+            chart=signal['chart']
+            offer.update(symbol=signal['symbol'],entry=signal['entry'],chart=chart,
+                         swing=confirmed_swing(chart['bars'],offer['side']),rebuild_signal=False)
         suggested=None
         try:
             body, plan = order_plan(self.terminal, offer, config['buffer_pips'], offer.get('levels'))
             suggested=plan['suggested_tp']
             preview = self.terminal.preview(body,valid_for=APPROVAL_SECONDS)
+            context=offer['item']['context']
+            if (str(preview['account']),preview['server'])!=(context['account'],context['server']):
+                return 'MT5 switched accounts during review. No order sent.', []
             if offer['item'].get('demo_test') and not preview['demo']:
                 return 'Demo test cancelled. The current account is live.', []
             request = preview['request']
@@ -202,7 +302,10 @@ class TelegramTradeApprovals:
         details = (f"🔴 Est. loss {plan['risk']:.2f} {plan['currency']} · 🟢 Est. gain {plan['reward']:.2f} {plan['currency']} "
                    f"(1:{plan['reward']/plan['risk']:.2f}, {plan['risk_percent']:g}% equity budget). Fees and gaps excluded.\n"
                    f"{suggestion}Order stays open until filled or cancelled. Approval expires in 5 minutes.")
-        buttons = [[('Approve & send', 'nw:a:'+code+':'+approval), ('Skip', 'nw:s:'+code)]]+self.edit_buttons(code,suggested)+[ACCOUNT_MENU]
+        buttons = [[('Approve & send', 'nw:a:'+code+':'+approval), ('Skip', 'nw:s:'+code)]]+self.edit_buttons(code,suggested)
+        if getattr(self.monitor,'telegram_accounts',None):
+            buttons.append([('Choose account',f'nw:k:{code}')])
+        buttons.append(ACCOUNT_MENU)
         if offer.get('chart'):
             snapshot=dict(offer['chart'], order_levels=dict(entry=request['price'],sl=request['sl'],tp=request['tp']),
                           order_estimate={key:plan[key] for key in ('risk','reward','risk_pips','reward_pips','currency')},
@@ -288,12 +391,20 @@ class TelegramTradeApprovals:
                 if revision != self.monitor.telegram.revision:
                     return None
                 return self.positions.handle(position_command)
+        if (callback and position_command.startswith('ac:')) or (not callback and str(message.get('text','')).strip()=='/accounts'):
+            with self.monitor.api_lock,self.monitor.lock:
+                if revision!=self.monitor.telegram.revision or not getattr(self.monitor,'telegram_accounts',None):
+                    return None
+                if not callback or position_command=='ac:menu':return self.pick_account()
+                parts=position_command.split(':')
+                if len(parts)==3:return self.select_account(parts[1],parts[2])
+                return None
         if callback:
             parts = str(callback.get('data', '')).split(':')
             if len(parts) not in (3,4) or parts[0] != 'nw':
                 return None
             _, action, code, *rest = parts
-            if (action in ('r','s','t') and rest) or (action in ('a','f') and len(rest)!=1):
+            if (action in ('r','s','t','k') and rest) or (action in ('a','f') and len(rest)!=1):
                 return None
         else:
             text=str(message.get('text','')).strip()
@@ -324,7 +435,11 @@ class TelegramTradeApprovals:
                 self.offers.pop(code)
                 return 'Skipped. No order sent.', []
             if action == 'r':
+                if getattr(self.monitor,'telegram_accounts',None) and not offer.get('account_selected'):
+                    return self.pick_account(code,offer)
                 return self.review(code, offer)
+            if action=='k' and getattr(self.monitor,'telegram_accounts',None):
+                return self.pick_account(code,offer)
             if action == 'a':
                 return self.approve(code, offer, rest[0])
             if action=='f' and rest[0] in EDIT_FIELDS:

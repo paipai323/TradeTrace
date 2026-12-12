@@ -81,7 +81,7 @@
  function identity(){return {expected_account:snapshot?.connection?.account,expected_server:snapshot?.connection?.server,expected_terminal_data_path:snapshot?.connection?.terminal_data_path};}
  function config(){const value=structuredClone(draft);value.channels=Object.fromEntries(['desktop','sound','telegram'].map(name=>[name,el(name).checked]));value.telegram_orders={enabled:el('telegram-orders').checked,buffer_pips:el('telegram-buffer').valueAsNumber};return value;}
  function errors(){if(!draft)return ['Connect MT5 to load settings.'];const value=config(),issues=[];if(!value.shared.timeframes.length||value.symbols.some(row=>row.mode==='custom'&&!row.settings.timeframes.length))issues.push('Choose at least one timeframe in each settings group.');if(!Number.isFinite(value.telegram_orders.buffer_pips)||value.telegram_orders.buffer_pips<0||value.telegram_orders.buffer_pips>10000)issues.push('Choose a Telegram stop buffer from 0 to 10,000 pips.');const count=value.symbols.reduce((n,row)=>n+(row.mode==='shared'?value.shared:row.settings).timeframes.length,0);if(count>100)issues.push('Maximum 100 symbol/timeframe pairs.');if(!Object.values(value.channels).some(Boolean))issues.push('Enable desktop notifications, sound or Telegram.');return issues;}
- function controls(){const issues=errors(),c=snapshot?.connection;el('fields').disabled=busy;el('save').disabled=busy||!c?.account||issues.length>0;el('start').disabled=busy||!c?.connected||c?.broker_connected===false||issues.length>0||!draft?.symbols.length;el('stop').disabled=busy||!c?.account;el('test').disabled=busy||!c?.connected||issues.length>0;el('validation').textContent=issues.join(' ');for(const name of ['find','save','test','demo-test','forget'])el('telegram-'+name).disabled=busy||!c?.account||(name==='test'||name==='demo-test'||name==='forget')&&!snapshot?.telegram?.configured;}
+ function controls(){const issues=errors(),c=snapshot?.connection;el('fields').disabled=busy;el('account-register').disabled=busy||!c?.connected;el('save').disabled=busy||!c?.account||issues.length>0;el('start').disabled=busy||!c?.connected||c?.broker_connected===false||issues.length>0||!draft?.symbols.length;el('stop').disabled=busy||!c?.account;el('test').disabled=busy||!c?.connected||issues.length>0;el('validation').textContent=issues.join(' ');for(const name of ['find','save','test','demo-test','forget'])el('telegram-'+name).disabled=busy||!c?.account||(name==='test'||name==='demo-test'||name==='forget')&&!snapshot?.telegram?.configured;}
  function settingsUI(settings,onchange){
   const box=node('div'),direction=document.createElement('select');direction.setAttribute('aria-label','Candle direction');direction.dataset.nwDirection='';for(const [key,title] of Object.entries(labels))direction.append(new Option(title,key));direction.value=settings.direction;direction.onchange=()=>{settings.direction=direction.value;onchange();};
   const frames=node('div','','nw-timeframes');for(const frame of snapshot.frames){const label=node('label'),check=document.createElement('input');check.type='checkbox';check.value=frame;check.dataset.nwFrame=frame;check.checked=settings.timeframes.includes(frame);check.onchange=()=>{settings.timeframes=snapshot.frames.filter(name=>name===frame?check.checked:settings.timeframes.includes(name));if(settings.timeframes.length>8){check.checked=false;settings.timeframes=settings.timeframes.filter(name=>name!==frame);el('message').textContent='Choose up to 8 timeframes per settings group.';}onchange();};label.append(check,document.createTextNode(frame));frames.append(label);}box.append(direction,frames);return box;
@@ -114,6 +114,7 @@
   if(!draft||identityKnown&&key!==accountKey){if(!draft||!dirty){draft=structuredClone(value.config);dirty=false;}if(identityKnown)accountKey=key;renderDraft();if(accountChanged)el('message').textContent='Account or terminal changed. Kept your shared monitoring list.'+(dirty?' Unsaved edits are kept; Apply & start to use them.':'');}
   browserSound.consume(identityKnown?key:null,value.state.events);
   document.dispatchEvent(new CustomEvent('tradetrace:no-wick-status',{detail:{connection:value.connection,events:value.state.events||[],available:true}}));
+  renderTelegramAccounts(value.telegram_accounts||[]);
   const phone=value.telegram;el('telegram-status').textContent=phone?.message||'Not connected';if(document.activeElement!==el('telegram-chat')&&!el('telegram-chat').value)el('telegram-chat').value=phone?.chat_id||'';const c=value.connection,state=value.state;el('connection').textContent=(c.account?`${c.account} · ${c.server} · `:'')+c.message+(value.warning?' '+value.warning:'');
   let message=`Server state: ${state.phase}. ${state.message||''}`;
 
@@ -131,6 +132,25 @@
  el('telegram-buffer').oninput=changed;
  for(const name of ['save','start','stop','test'])el(name).onclick=()=>action(name);
  for(const button of document.querySelectorAll('[data-no-wick-alerts-open]'))button.onclick=()=>{renderStatus(null);dialog.showModal();button.closest('details')?.removeAttribute('open');load();};
+ let renderedTelegramAccounts='';
+ function renderTelegramAccounts(accounts){
+  const key=JSON.stringify(accounts);if(key===renderedTelegramAccounts)return;
+  renderedTelegramAccounts=key;
+  el('account-list').replaceChildren(...accounts.map(account=>{
+   const row=node('p',({0:'DEMO',1:'CONTEST',2:'LIVE'}[account.mode]||'MT5')+' · '+account.account+' · '+account.server+' ');
+   const remove=node('button','Remove');remove.type='button';remove.onclick=()=>accountAction('remove',account.id);
+   row.append(remove);return row;
+  }));
+ }
+ async function accountAction(action,account_id){
+  if(busy||!snapshot)return;busy=true;controls();
+  try{
+   render(await api('telegram-account-'+action,{...identity(),account_id}));
+   el('telegram-result').textContent=action==='save'?'MT5 account registered. Use /accounts in Telegram.':'MT5 account removed from Telegram.';
+  }catch(error){el('telegram-result').textContent=error.message;}
+  finally{busy=false;controls();}
+ }
+ el('account-register').onclick=()=>accountAction('save');
  async function phoneAction(name){
   if(busy||!snapshot)return;busy=true;controls();el('telegram-result').textContent='Working…';
   try{const result=await api('telegram-'+name,{...identity(),token:el('telegram-token').value,chat_id:el('telegram-chat').value});render(result);

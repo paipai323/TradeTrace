@@ -178,6 +178,31 @@ class Bridge:
             self.trades = {}
             raise ValueError('MT5 account changed or disconnected. Reconnect and load trades again.')
 
+    def switch_saved_account(self, login, server, mode, terminal_path):
+        """Switch the already connected MT5 installation using its remembered login."""
+        from telegram_accounts import terminal_key
+        self.check()
+        mt=self.mt
+        terminal=mt.terminal_info()
+        if terminal is None or terminal_key(terminal.data_path)!=terminal_key(terminal_path):
+            raise ValueError('The registered MT5 terminal has changed.')
+        try:
+            connected=mt.login(int(login),server=server,timeout=8000)
+        except Exception:
+            connected=False
+        account=mt.account_info()
+        terminal=mt.terminal_info()
+        if (not connected or account is None or terminal is None or not terminal.connected or
+                (str(account.login),account.server,account.trade_mode)!=(str(login),server,mode) or
+                terminal_key(terminal.data_path)!=terminal_key(terminal_path)):
+            raise ValueError('MT5 could not verify the selected account. Sign in to it in MT5 with the password saved.')
+        self.account,self.server=account.login,account.server
+        self.trades={}
+        self.native_levels={}
+        self.direct=None
+        self.direct_synced=0
+        self.journal_account=None
+
     def history(self, start, end):
         self.stage = 'account'
         self.check()
